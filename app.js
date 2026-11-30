@@ -1,0 +1,1213 @@
+/* CMU – Suivi des cartes et réclamations – interface web (JavaScript sans framework) */
+'use strict';
+
+const CFG = window.CMU_CONFIG || {};
+const S = {
+  token: localStorage.getItem('cmu_token') || '',
+  user: JSON.parse(localStorage.getItem('cmu_user') || 'null'),
+  notif: { non_lues: 0, items: [] },
+  agents: null,
+};
+
+/* ===================== Utilitaires ===================== */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[°º#]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+const nf = (n) => Number(n || 0).toLocaleString('fr-FR');
+
+function fmtDate(iso, heure) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return esc(iso);
+  return d.toLocaleDateString('fr-FR') + (heure ? ' ' + d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : '');
+}
+const today = () => new Date().toISOString().slice(0, 10);
+
+function toast(msg, type = '') {
+  const el = document.createElement('div');
+  el.className = 'toast ' + type;
+  el.textContent = msg;
+  $('#toast-root').appendChild(el);
+  setTimeout(() => el.remove(), type === 'err' ? 7000 : 4000);
+}
+
+async function api(action, payload = {}) {
+  if (!CFG.GAS_URL || CFG.GAS_URL.includes('VOTRE_ID')) throw new Error('Configurez GAS_URL dans config.js.');
+  let res;
+  try {
+    res = await fetch(CFG.GAS_URL, {
+      method: 'POST',
+      // text/plain évite la requête préalable CORS, non gérée par Apps Script
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action, token: S.token, payload }),
+      redirect: 'follow',
+    });
+  } catch (e) {
+    throw new Error('Connexion impossible au serveur. Vérifiez votre connexion internet.');
+  }
+  let j;
+  try { j = await res.json(); } catch (e) { throw new Error('Réponse invalide du serveur (vérifiez le déploiement Apps Script).'); }
+  if (!j.ok) {
+    if (j.code === 'AUTH' && action !== 'auth.login') { logout(); }
+    throw new Error(j.error || 'Erreur inconnue');
+  }
+  return j.data;
+}
+
+/** Exécute une action avec bouton bloqué + message d'erreur. */
+async function run(btn, fn) {
+  const old = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Patientez…'; }
+  try { return await fn(); }
+  catch (e) { toast(e.message, 'err'); }
+  finally { if (btn && btn.isConnected) { btn.disabled = false; btn.innerHTML = old; } }
+}
+
+function modal({ title, body, foot = '', wide = false, onMount, fixe = false }) {
+  const root = $('#modal-root');
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-bg';
+  wrap.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
+    <div class="modal-head"><h2 style="margin:0">${esc(title)}</h2>${fixe ? '' : '<button class="btn ghost" data-close aria-label="Fermer">✕</button>'}</div>
+    <div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ''}</div>`;
+  const close = () => wrap.remove();
+  wrap.addEventListener('click', (e) => { if ((!fixe && e.target === wrap) || e.target.closest('[data-close]')) close(); });
+  root.appendChild(wrap);
+  const m = { el: wrap, close };
+  if (onMount) onMount(m);
+  return m;
+}
+
+function confirmer(message, okLabel = 'Confirmer') {
+  return new Promise((resolve) => {
+    let done = false;
+    const m = modal({
+      title: 'Confirmation', body: `<p>${message}</p>`,
+      foot: `<button class="btn" data-close>Annuler</button><button class="btn primary" data-ok>${esc(okLabel)}</button>`,
+    });
+    $('[data-ok]', m.el).onclick = () => { done = true; m.close(); resolve(true); };
+    new MutationObserver((_, obs) => { if (!m.el.isConnected) { obs.disconnect(); if (!done) resolve(false); } })
+      .observe($('#modal-root'), { childList: true });
+  });
+}
+
+const loading = (txt = 'Chargement…') => `<div class="loading"><span class="spinner"></span> ${esc(txt)}</div>`;
+
+/* ===================== Libellés ===================== */
+const LIB = {
+  role: { ADMIN: 'Administrateur', DISTRIBUTION: 'Agent de distribution', AGENT: 'Agent', TSI: 'TSI' },
+  typeAgent: { PROMOTION: 'Agent de promotion', BUREAU: 'Agent de bureau' },
+  carte: { PRODUITE: ['Produite', 'orange'], REMISE_AGENT: ['Reçue par l\'agent', 'bleu'], REMISE_BENEFICIAIRE: ['Remise au bénéficiaire', 'vert'] },
+  rec: { NON_AFFECTEE: ['Non affectée', 'rouge'], EN_ATTENTE: ['En attente', 'orange'], EN_COURS: ['En cours', 'bleu'], TRAITEE: ['Traitée', 'vert'] },
+  ligne: { A_TRAITER: ['À traiter', 'orange'], RETROUVE_PRODUITE: ['Retrouvé et produite', 'vert'], NON_RETROUVE: ['Non retrouvé', 'rouge'], CARTE_RECUE: ['Carte déjà reçue', 'bleu'] },
+  typeRec: { NON_RETROUVE: 'F1 – Adhérent non retrouvé (importation)', RETROUVE: 'F2 – Adhérent existant' },
+};
+const badge = (map, k) => { const v = map[k]; return v ? `<span class="badge ${v[1]}">${esc(v[0])}</span>` : `<span class="badge">${esc(k || '—')}</span>`; };
+
+/* ===================== Tableau de données réutilisable ===================== */
+/**
+ * opts: { rows, columns:[{key,label,render}], selectable, searchKeys, actions:[{label,cls,onClick(rows)}],
+ *         onRowClick(row), emptyText }
+ */
+function dataTable(el, opts) {
+  const st = { rows: opts.rows || [], q: '', sel: new Set(), limit: 1000 };
+  const keys = opts.searchKeys || opts.columns.map((c) => c.key).filter(Boolean);
+  el.innerHTML = `<div class="toolbar"><div class="field grow"><input type="search" placeholder="${esc(opts.placeholder || 'Rechercher…')}"></div>
+    <div class="muted small" data-count></div></div><div class="table-wrap" data-wrap></div><div data-bar></div>`;
+  const filtered = () => {
+    const q = norm(st.q);
+    if (!q) return st.rows;
+    return st.rows.filter((r) => keys.some((k) => norm(r[k]).includes(q)));
+  };
+  const selectedRows = () => st.rows.filter((r) => st.sel.has(r.id));
+  function renderBar() {
+    const bar = $('[data-bar]', el);
+    if (!opts.selectable || !st.sel.size) { bar.innerHTML = ''; return; }
+    bar.innerHTML = `<div class="selection-bar"><div><b>${nf(st.sel.size)}</b> sélectionnée(s)
+      <button class="btn sm ghost" style="color:#fff" data-clear>Désélectionner</button></div>
+      <div class="btn-row">${(opts.actions || []).map((a, i) => `<button class="btn ${a.cls || ''}" data-act="${i}">${esc(a.label)}</button>`).join('')}</div></div>`;
+    $('[data-clear]', bar).onclick = () => { st.sel.clear(); render(); };
+    $$('[data-act]', bar).forEach((b) => { b.onclick = () => opts.actions[+b.dataset.act].onClick(selectedRows(), b); });
+  }
+  function render() {
+    const f = filtered();
+    const shown = f.slice(0, st.limit);
+    const allSel = f.length > 0 && f.every((r) => st.sel.has(r.id));
+    $('[data-count]', el).textContent = `${nf(f.length)} ligne(s)` + (f.length > st.limit ? ` – ${nf(st.limit)} affichées, affinez la recherche` : '');
+    $('[data-wrap]', el).innerHTML = `<table><thead><tr>
+      ${opts.selectable ? `<th class="cb"><input type="checkbox" data-all ${allSel ? 'checked' : ''} title="Tout cocher (${f.length})"></th>` : ''}
+      ${opts.columns.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
+      ${shown.length ? shown.map((r) => `<tr data-id="${esc(r.id)}" class="${st.sel.has(r.id) ? 'selected' : ''} ${opts.onRowClick ? 'clickable' : ''}">
+        ${opts.selectable ? `<td class="cb"><input type="checkbox" data-id="${esc(r.id)}" ${st.sel.has(r.id) ? 'checked' : ''}></td>` : ''}
+        ${opts.columns.map((c) => `<td>${c.render ? c.render(r) : esc(r[c.key] ?? '')}</td>`).join('')}</tr>`).join('')
+        : `<tr><td colspan="99" class="empty">${esc(opts.emptyText || 'Aucune donnée')}</td></tr>`}
+      </tbody></table>`;
+    renderBar();
+  }
+  $('input[type=search]', el).addEventListener('input', (e) => { st.q = e.target.value; render(); });
+  $('[data-wrap]', el).addEventListener('click', (e) => {
+    const all = e.target.closest('[data-all]');
+    if (all) { const f = filtered(); if (all.checked) f.forEach((r) => st.sel.add(r.id)); else f.forEach((r) => st.sel.delete(r.id)); render(); return; }
+    const cb = e.target.closest('input[type=checkbox][data-id]');
+    if (cb) { if (cb.checked) st.sel.add(cb.dataset.id); else st.sel.delete(cb.dataset.id); cb.closest('tr').classList.toggle('selected', cb.checked); renderBar();
+      const f = filtered(); const a = $('[data-all]', el); if (a) a.checked = f.length > 0 && f.every((r) => st.sel.has(r.id)); return; }
+    if (e.target.closest('button, a, input, select')) return;
+    const tr = e.target.closest('tr[data-id]');
+    if (tr && opts.onRowClick) opts.onRowClick(st.rows.find((r) => r.id === tr.dataset.id));
+  });
+  render();
+  return {
+    setRows(rows) { st.rows = rows; const ids = new Set(rows.map((r) => r.id)); st.sel.forEach((id) => { if (!ids.has(id)) st.sel.delete(id); }); render(); },
+    clear() { st.sel.clear(); render(); },
+    filtered,
+  };
+}
+
+function exporterXlsx(nomFichier, lignes, feuille = 'Données') {
+  const ws = XLSX.utils.json_to_sheet(lignes);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, feuille.slice(0, 31));
+  XLSX.writeFile(wb, nomFichier);
+}
+
+const carteExportRow = (c) => ({
+  'N° carte': c.numero_carte, 'Code immatriculation': c.code_immatriculation, 'Code famille': c.code_famille, 'Bénéficiaire': c.nom_complet, 'Sexe': c.sexe, 'Date de naissance': c.date_naissance,
+  'Qualité': c.qualite, 'Commune': c.commune, 'Téléphone': c.telephone, 'Feuille d\'origine': c.agent_feuille,
+  'Agent': c.agent_nom, 'Auto-attribuée par': c.attribue_par, 'Statut': (LIB.carte[c.statut] || [c.statut])[0],
+  'Date production': fmtDate(c.date_production), 'Date remise agent': fmtDate(c.date_remise_agent),
+  'Date remise bénéficiaire': fmtDate(c.date_remise_benef), 'Observation': c.observation,
+});
+
+async function detailCarte(id) {
+  const m = modal({ title: 'Détail de la carte', body: loading(), wide: true });
+  try {
+    const c = await api('cartes.detail', { id });
+    const extra = Object.entries(c.donnees || {}).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+    $('.modal-body', m.el).innerHTML = `
+      <div class="grid g2"><dl class="kv">
+        <dt>N° carte</dt><dd>${esc(c.numero_carte || '—')}</dd><dt>Code immatriculation</dt><dd>${esc(c.code_immatriculation || '—')}</dd>
+        ${c.code_famille ? `<dt>Code famille</dt><dd>${esc(c.code_famille)}</dd>` : ''}<dt>Bénéficiaire</dt><dd>${esc(c.nom_complet)}</dd>
+        <dt>Statut</dt><dd>${badge(LIB.carte, c.statut)}</dd><dt>Agent</dt><dd>${esc(c.agent_nom || '—')}</dd>
+        <dt>Feuille d'origine</dt><dd>${esc(c.agent_feuille)}</dd>${c.attribue_par ? `<dt>Auto-attribuée</dt><dd>par ${esc(c.attribue_par)} le ${fmtDate(c.date_attribution, 1)}</dd>` : ''}
+      </dl><dl class="kv">
+        <dt>Produite le</dt><dd>${fmtDate(c.date_production, 1)}</dd>
+        <dt>Remise à l'agent</dt><dd>${c.date_remise_agent ? fmtDate(c.date_remise_agent, 1) + ' par ' + esc(c.remis_agent_par) : '—'}</dd>
+        <dt>Remise au bénéficiaire</dt><dd>${c.date_remise_benef ? fmtDate(c.date_remise_benef) + ' par ' + esc(c.remis_benef_par) : '—'}</dd>
+        <dt>Observation</dt><dd>${esc(c.observation || '—')}</dd></dl></div>
+      <h3 style="margin-top:18px">Données du fichier de production</h3><dl class="kv">${extra || '<dd class="muted">—</dd>'}</dl>`;
+  } catch (e) { $('.modal-body', m.el).innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+}
+
+/* ===================== Authentification ===================== */
+function renderLogin() {
+  $('#app').innerHTML = `<div class="login-wrap"><form class="login-card" id="login-form">
+    <div class="logo"><div class="logo-mark">CMU</div><div><b>Suivi des cartes</b><div class="muted small">${esc(CFG.NOM_STRUCTURE || '')}</div></div></div>
+    <div class="field"><label for="lg">Identifiant</label><input type="text" id="lg" autocomplete="username" required></div>
+    <div class="field"><label for="pw">Mot de passe</label><input type="password" id="pw" autocomplete="current-password" required></div>
+    <div id="login-err"></div>
+    <button class="btn primary" style="width:100%" type="submit">Se connecter</button></form></div>`;
+  $('#login-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $('button[type=submit]', e.target);
+    await run(btn, async () => {
+      try {
+        const r = await api('auth.login', { login: $('#lg').value.trim(), mot_de_passe: $('#pw').value });
+        S.token = r.token; S.user = r.user;
+        localStorage.setItem('cmu_token', r.token); localStorage.setItem('cmu_user', JSON.stringify(r.user));
+        location.hash = '#/dashboard';
+        start();
+      } catch (err) { $('#login-err').innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
+    });
+  };
+}
+
+function logout() {
+  S.token = ''; S.user = null;
+  localStorage.removeItem('cmu_token'); localStorage.removeItem('cmu_user');
+  clearInterval(S.poll);
+  $('#modal-root').innerHTML = '';
+  renderLogin();
+}
+
+function changerMotDePasse(force) {
+  const m = modal({
+    title: force ? 'Choisissez un nouveau mot de passe' : 'Changer mon mot de passe',
+    body: `${force ? '<div class="alert info">Pour votre sécurité, remplacez le mot de passe provisoire.</div>' : ''}
+      <div class="field"><label>Mot de passe actuel</label><input type="password" id="mp0"></div>
+      <div class="field"><label>Nouveau mot de passe (6 caractères min.)</label><input type="password" id="mp1"></div>
+      <div class="field"><label>Confirmer</label><input type="password" id="mp2"></div>`,
+    foot: `${force ? '' : '<button class="btn" data-close>Annuler</button>'}<button class="btn primary" id="mp-ok">Enregistrer</button>`,
+    fixe: force,
+  });
+  $('#mp-ok').onclick = (e) => run(e.target, async () => {
+    if ($('#mp1').value !== $('#mp2').value) throw new Error('Les deux mots de passe ne correspondent pas.');
+    await api('auth.changerMotDePasse', { ancien: $('#mp0').value, nouveau: $('#mp1').value });
+    S.user.doit_changer_mdp = ''; localStorage.setItem('cmu_user', JSON.stringify(S.user));
+    m.close(); toast('Mot de passe modifié.', 'ok');
+  });
+}
+
+/* ===================== Coquille de l'application ===================== */
+const MENUS = {
+  AGENT: [['dashboard', 'Tableau de bord', '🏠'], ['mes-cartes', 'Mes cartes', '🪪'], ['inconnues', 'Cartes « Inconnu »', '🔎'],
+    ['nouvelle-reclamation', 'Nouvelle réclamation', '✍️'], ['mes-reclamations', 'Mes réclamations', '📨']],
+  DISTRIBUTION: [['dashboard', 'Tableau de bord', '🏠'], ['distribution', 'Distribution des cartes', '📦'], ['import', 'Importer une production', '📥'], ['lots', 'Historique des imports', '🗂️']],
+  TSI: [['dashboard', 'Tableau de bord', '🏠'], ['a-traiter', 'Réclamations à traiter', '🧾']],
+  ADMIN: [['dashboard', 'Tableau de bord', '🏠'], ['distribution', 'Distribution des cartes', '📦'], ['import', 'Importer une production', '📥'],
+    ['lots', 'Historique des imports', '🗂️'], ['reclamations', 'Réclamations', '🧾'], ['export', 'Export des réclamations', '📤'],
+    ['utilisateurs', 'Utilisateurs', '👥'], ['historique', 'Journal d\'activité', '🕘']],
+};
+
+function renderShell() {
+  const u = S.user;
+  const sousTitre = u.role === 'AGENT' ? (LIB.typeAgent[u.type_agent] || 'Agent') : LIB.role[u.role];
+  $('#app').innerHTML = `<div class="layout">
+    <aside class="sidebar" id="sidebar"><div class="brand"><div class="logo-mark">CMU</div><div>Suivi des cartes<div class="small" style="opacity:.7;font-weight:400">${esc(LIB.role[u.role])}</div></div></div>
+      <nav>${MENUS[u.role].map(([k, l, i]) => `<a href="#/${k}" data-nav="${k}"><span>${i}</span>${esc(l)}</a>`).join('')}</nav></aside>
+    <div class="main"><header class="topbar">
+      <div class="btn-row"><button class="btn menu-toggle" id="menu-btn" aria-label="Menu">☰</button><b id="page-title"></b></div>
+      <div class="user">
+        <button class="btn ghost bell" id="bell" aria-label="Notifications">🔔<span id="bell-count"></span></button>
+        <div class="hide-mobile" style="text-align:right"><b>${esc(u.nom_complet)}</b><div class="muted small">${esc(sousTitre)}</div></div>
+        <button class="btn sm" id="pw-btn" title="Changer mon mot de passe">🔑</button>
+        <button class="btn sm" id="logout-btn">Déconnexion</button>
+      </div></header>
+      <div id="notif-panel"></div>
+      <main class="content" id="view"></main></div></div>`;
+  $('#menu-btn').onclick = () => $('#sidebar').classList.toggle('open');
+  $('#sidebar').onclick = (e) => { if (e.target.closest('a')) $('#sidebar').classList.remove('open'); };
+  $('#logout-btn').onclick = logout;
+  $('#pw-btn').onclick = () => changerMotDePasse(false);
+  $('#bell').onclick = toggleNotifs;
+}
+
+async function chargerNotifs() {
+  try {
+    S.notif = await api('notifications.liste');
+    const el = $('#bell-count');
+    if (el) el.innerHTML = S.notif.non_lues ? `<span class="badge count">${S.notif.non_lues}</span>` : '';
+  } catch (e) { /* silencieux */ }
+}
+
+function lienVersHash(lien) {
+  if (!lien) return '';
+  if (lien.startsWith('reclamation:')) return '#/reclamation/' + lien.split(':')[1];
+  return '#/' + lien;
+}
+
+function toggleNotifs() {
+  const p = $('#notif-panel');
+  if (p.innerHTML) { p.innerHTML = ''; return; }
+  const items = S.notif.items;
+  p.innerHTML = `<div class="notif-panel"><div class="modal-head" style="padding:10px 14px"><b>Notifications</b>
+    <button class="btn sm" id="notif-all">Tout marquer comme lu</button></div>
+    ${items.length ? items.map((n) => `<div class="notif-item ${n.lu === 'OUI' ? '' : 'unread'}" data-id="${esc(n.id)}" data-lien="${esc(n.lien)}">
+      <div>${esc(n.message)}</div><div class="muted small">${fmtDate(n.date, 1)}</div></div>`).join('') : '<div class="empty">Aucune notification</div>'}</div>`;
+  $('#notif-all').onclick = async () => { await api('notifications.lire', {}).catch(() => {}); p.innerHTML = ''; chargerNotifs(); };
+  $$('.notif-item', p).forEach((it) => {
+    it.onclick = async () => {
+      p.innerHTML = '';
+      api('notifications.lire', { ids: [it.dataset.id] }).then(chargerNotifs).catch(() => {});
+      const h = lienVersHash(it.dataset.lien);
+      if (h) { if (location.hash === h) route(); else location.hash = h; }
+    };
+  });
+}
+
+async function route() {
+  if (!S.user) return renderLogin();
+  const [, view = 'dashboard', param = ''] = (location.hash || '#/dashboard').split('/');
+  const permis = MENUS[S.user.role].map((m) => m[0]).concat(['reclamation']);
+  const v = permis.includes(view) ? view : 'dashboard';
+  $$('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === v));
+  const titre = (MENUS[S.user.role].find((m) => m[0] === v) || [, 'Réclamation'])[1];
+  $('#page-title').textContent = titre;
+  $('#notif-panel').innerHTML = '';
+  const el = $('#view');
+  el.innerHTML = loading();
+  try { await VIEWS[v](el, decodeURIComponent(param)); }
+  catch (e) { el.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+}
+
+/* ===================== Vues ===================== */
+const VIEWS = {};
+
+/* ---------- Tableau de bord ---------- */
+const stat = (v, l, cls = '', href = '') => `<div class="stat ${cls} ${href ? 'click' : ''}" ${href ? `onclick="location.hash='${href}'"` : ''}><div class="l">${esc(l)}</div><div class="v">${nf(v)}</div></div>`;
+const pct = (a, b) => (b ? Math.round((a / b) * 100) + ' %' : '—');
+
+VIEWS.dashboard = async (el) => {
+  const d = await api('tableau.bord');
+  const u = S.user;
+  let html = `<div class="page-head"><div><h1>Bonjour ${esc(u.nom_complet)}</h1><div class="muted">Situation au ${fmtDate(new Date().toISOString(), 1)}</div></div></div>`;
+  if (d.role === 'AGENT') {
+    html += `<h2>Mes cartes</h2><div class="stats">
+      ${stat(d.cartes.total, 'Cartes produites pour moi', '', '#/mes-cartes')}
+      ${stat(d.cartes.PRODUITE, 'Pas encore reçues de la distribution', 'orange', '#/mes-cartes')}
+      ${stat(d.cartes.REMISE_AGENT, 'Reçues, à remettre aux bénéficiaires', 'bleu', '#/mes-cartes')}
+      ${stat(d.cartes.REMISE_BENEFICIAIRE, 'Remises aux bénéficiaires', 'vert', '#/mes-cartes')}
+      ${stat(d.inconnues_disponibles, 'Cartes « Inconnu » à identifier', 'jaune', '#/inconnues')}</div>
+      <h2>Mes réclamations</h2><div class="stats">
+      ${stat(d.reclamations.total, 'Envoyées', '', '#/mes-reclamations')}
+      ${stat(d.reclamations.NON_AFFECTEE + d.reclamations.EN_ATTENTE + d.reclamations.EN_COURS, 'En cours de traitement', 'orange', '#/mes-reclamations')}
+      ${stat(d.reclamations.TRAITEE, 'Traitées', 'vert', '#/mes-reclamations')}
+      ${stat(d.reclamations.retrouves, 'Personnes retrouvées et produites', 'vert', '#/mes-reclamations')}
+      ${stat(d.reclamations.non_retrouves, 'Personnes non retrouvées', 'rouge', '#/mes-reclamations')}
+      ${stat(d.reclamations.non_vues, 'Nouvelles réponses', 'bleu', '#/mes-reclamations')}</div>`;
+  } else if (d.role === 'TSI') {
+    html += `<div class="stats">
+      ${stat(d.reclamations.total, 'Réclamations reçues', '', '#/a-traiter')}
+      ${stat(d.reclamations.EN_ATTENTE + d.reclamations.EN_COURS, 'À traiter', 'orange', '#/a-traiter')}
+      ${stat(d.reclamations.TRAITEE, 'Traitées', 'vert', '#/a-traiter')}
+      ${stat(d.reclamations.a_traiter, 'Personnes en attente', 'orange')}
+      ${stat(d.reclamations.retrouves, 'Retrouvées et produites', 'vert')}
+      ${stat(d.reclamations.non_retrouves, 'Non retrouvées', 'rouge')}</div>`;
+  } else {
+    html += `<h2>Cartes</h2><div class="stats">
+      ${stat(d.cartes.total, 'Cartes produites (total)', '', '#/distribution')}
+      ${stat(d.cartes.PRODUITE, 'À remettre aux agents', 'orange', '#/distribution')}
+      ${stat(d.cartes.REMISE_AGENT, 'Chez les agents', 'bleu')}
+      ${stat(d.cartes.REMISE_BENEFICIAIRE, 'Remises aux bénéficiaires', 'vert')}
+      ${stat(d.inconnues_libres, '« Inconnu » non identifiées', 'jaune')}
+      ${stat(d.inconnues_attribuees_a_remettre, '« Inconnu » identifiées, à remettre', 'bleu', '#/distribution')}
+      ${d.non_rattachees ? stat(d.non_rattachees, 'Feuilles sans agent correspondant', 'rouge', '#/distribution') : ''}</div>`;
+    if (d.reclamations) {
+      html += `<h2>Réclamations</h2><div class="stats">
+        ${stat(d.reclamations.total, 'Total', '', '#/reclamations')}
+        ${d.reclamations.NON_AFFECTEE ? stat(d.reclamations.NON_AFFECTEE, 'Non affectées (aucun TSI)', 'rouge', '#/reclamations') : ''}
+        ${stat(d.reclamations.EN_ATTENTE + d.reclamations.EN_COURS, 'En traitement', 'orange', '#/reclamations')}
+        ${stat(d.reclamations.TRAITEE, 'Traitées', 'vert', '#/reclamations')}
+        ${stat(d.reclamations.retrouves, 'Personnes retrouvées et produites', 'vert')}
+        ${stat(d.reclamations.non_retrouves, 'Personnes non retrouvées', 'rouge', '#/export')}</div>`;
+    }
+    html += `<div class="card"><div class="page-head" style="margin-bottom:8px"><h2 style="margin:0">Situation par agent</h2>
+      <button class="btn sm" id="exp-agents">Exporter en Excel</button></div><div id="tab-agents"></div></div>`;
+    if (d.par_tsi) html += `<div class="card"><h2>Charge des TSI</h2><div id="tab-tsi"></div></div>`;
+  }
+  el.innerHTML = html;
+  if (d.par_agent) {
+    dataTable($('#tab-agents'), {
+      rows: d.par_agent, placeholder: 'Rechercher un agent…', searchKeys: ['nom', 'zone'],
+      columns: [
+        { key: 'nom', label: 'Agent' }, { label: 'Type', render: (r) => esc(LIB.typeAgent[r.type_agent] || '') },
+        { label: 'Total', render: (r) => nf(r.total) }, { label: 'À remettre (distribution)', render: (r) => nf(r.PRODUITE) },
+        { label: 'Chez l\'agent', render: (r) => nf(r.REMISE_AGENT) }, { label: 'Remises bénéf.', render: (r) => nf(r.REMISE_BENEFICIAIRE) },
+        { label: 'Taux de remise', render: (r) => pct(r.REMISE_BENEFICIAIRE, r.total) },
+        { label: 'Réclamations', render: (r) => `${nf(r.reclamations)} <span class="muted small">(${nf(r.reclamations_traitees)} traitées)</span>` },
+      ],
+      onRowClick: S.user.role !== 'AGENT' ? (r) => { location.hash = '#/distribution/' + encodeURIComponent('agent:' + r.id); } : null,
+    });
+    $('#exp-agents').onclick = () => exporterXlsx('situation_par_agent.xlsx', d.par_agent.map((r) => ({
+      Agent: r.nom, Type: LIB.typeAgent[r.type_agent] || '', Zone: r.zone, 'Total cartes': r.total, 'À remettre (distribution)': r.PRODUITE,
+      'Chez l\'agent': r.REMISE_AGENT, 'Remises aux bénéficiaires': r.REMISE_BENEFICIAIRE, 'Taux de remise': pct(r.REMISE_BENEFICIAIRE, r.total),
+      'Réclamations': r.reclamations, 'Réclamations traitées': r.reclamations_traitees })), 'Situation');
+  }
+  if (d.par_tsi) {
+    dataTable($('#tab-tsi'), {
+      rows: d.par_tsi, columns: [{ key: 'nom', label: 'TSI' }, { label: 'Actif', render: (r) => (r.actif === 'OUI' ? '<span class="badge vert">Oui</span>' : '<span class="badge rouge">Non</span>') },
+        { label: 'Affectées', render: (r) => nf(r.total) }, { label: 'Ouvertes', render: (r) => nf(r.ouvertes) }, { label: 'Traitées', render: (r) => nf(r.traitees) }],
+    });
+  }
+};
+
+/* ---------- Agent : mes cartes ---------- */
+VIEWS['mes-cartes'] = async (el) => {
+  let cartes = await api('cartes.liste');
+  const onglets = [
+    ['REMISE_AGENT', 'Reçues – à remettre'], ['PRODUITE', 'Produites – pas encore reçues'], ['REMISE_BENEFICIAIRE', 'Remises aux bénéficiaires'], ['', 'Toutes'],
+  ];
+  let actif = 'REMISE_AGENT';
+  el.innerHTML = `<div class="page-head"><div><h1>Mes cartes</h1><div class="muted">Cochez les cartes que vous avez remises aux bénéficiaires.</div></div>
+    <button class="btn" id="exp">Exporter en Excel</button></div><div class="tabs" id="tabs"></div><div id="tbl"></div>`;
+  const cols = [
+    { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
+    { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
+    { label: 'Reçue le', render: (r) => fmtDate(r.date_remise_agent) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) },
+  ];
+  const filtre = () => cartes.filter((c) => !actif || c.statut === actif);
+  const renderTabs = () => {
+    $('#tabs').innerHTML = onglets.map(([k, l]) => `<button class="${k === actif ? 'active' : ''}" data-k="${k}">${esc(l)} (${nf(cartes.filter((c) => !k || c.statut === k).length)})</button>`).join('');
+    $$('#tabs button').forEach((b) => { b.onclick = () => { actif = b.dataset.k; renderTabs(); table.setRows(filtre()); table.clear(); }; });
+  };
+  const table = dataTable($('#tbl'), {
+    rows: [], columns: cols, selectable: true, placeholder: 'Rechercher par n° de carte, code d\'immatriculation, nom, commune…',
+    searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'telephone'], onRowClick: (r) => detailCarte(r.id),
+    emptyText: 'Aucune carte dans cette catégorie.',
+    actions: [{ label: 'Remettre aux bénéficiaires', cls: 'primary', onClick: (rows) => remettreBenef(rows) }],
+  });
+  renderTabs(); table.setRows(filtre());
+  $('#exp').onclick = () => exporterXlsx('mes_cartes.xlsx', filtre().map(carteExportRow), 'Mes cartes');
+
+  function remettreBenef(rows) {
+    const ok = rows.filter((r) => r.statut === 'REMISE_AGENT');
+    if (!ok.length) return toast('Seules les cartes que vous avez reçues (onglet « Reçues – à remettre ») peuvent être remises.', 'err');
+    const m = modal({
+      title: `Remise de ${ok.length} carte(s) aux bénéficiaires`,
+      body: `${ok.length < rows.length ? `<div class="alert warn">${rows.length - ok.length} carte(s) ignorée(s) : pas encore reçues ou déjà remises.</div>` : ''}
+        <div class="field"><label>Date de remise</label><input type="date" id="dr" value="${today()}" max="${today()}"></div>
+        <div class="field"><label>Observation (facultatif)</label><textarea id="ob"></textarea></div>`,
+      foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="ok">Confirmer la remise</button>',
+    });
+    $('#ok', m.el).onclick = (e) => run(e.target, async () => {
+      const r = await api('cartes.remettreBeneficiaire', { ids: ok.map((x) => x.id), date: $('#dr', m.el).value, observation: $('#ob', m.el).value });
+      m.close(); toast(`${r.remises} carte(s) enregistrée(s) comme remises.`, 'ok');
+      cartes = await api('cartes.liste'); renderTabs(); table.setRows(filtre()); table.clear();
+    });
+  }
+};
+
+/* ---------- Agent : cartes Inconnu ---------- */
+VIEWS.inconnues = async (el) => {
+  el.innerHTML = `<div class="page-head"><div><h1>Cartes « Inconnu »</h1>
+    <div class="muted">Bénéficiaires dont l'agent n'est pas connu. Si vous les reconnaissez, attribuez-les-vous : l'agent de distribution saura qu'il doit vous les remettre.</div></div></div><div id="tbl"></div>`;
+  const rows = await api('cartes.inconnues');
+  const t = dataTable($('#tbl'), {
+    rows, selectable: true, placeholder: 'Rechercher un nom, un code d\'immatriculation, un n° de carte…',
+    searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'telephone', 'date_naissance'],
+    columns: [{ key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'sexe', label: 'Sexe' },
+      { key: 'date_naissance', label: 'Naissance' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' }, { label: 'Produite le', render: (r) => fmtDate(r.date_production) }],
+    onRowClick: (r) => detailCarte(r.id), emptyText: 'Aucune carte « Inconnu » en attente d\'identification.',
+    actions: [{ label: 'Je les reconnais – me les attribuer', cls: 'primary', onClick: async (sel, btn) => {
+      if (!(await confirmer(`Confirmez-vous reconnaître ces <b>${sel.length}</b> bénéficiaire(s) ? Ils seront ajoutés à vos cartes.`, 'M\'attribuer'))) return;
+      run(btn, async () => {
+        const r = await api('cartes.sAttribuer', { ids: sel.map((x) => x.id) });
+        toast(`${r.attribuees} carte(s) attribuée(s).` + (r.deja_prises ? ` ${r.deja_prises} déjà prise(s) par un autre agent.` : ''), 'ok');
+        t.setRows(await api('cartes.inconnues')); t.clear();
+      });
+    } }],
+  });
+};
+
+/* ---------- Distribution ---------- */
+VIEWS.distribution = async (el, param) => {
+  const f = await api('cartes.filtres');
+  let source = param || (f.agents[0] ? 'agent:' + f.agents[0].id : 'inconnues');
+  let statut = 'PRODUITE';
+  const opt = (v, l) => `<option value="${esc(v)}" ${v === source ? 'selected' : ''}>${esc(l)}</option>`;
+  el.innerHTML = `<div class="page-head"><div><h1>Distribution des cartes</h1><div class="muted">Choisissez un agent, cochez tout ou une partie des cartes puis remettez-les.</div></div>
+    <button class="btn" id="exp">Exporter la liste</button></div>
+    <div class="card"><div class="toolbar">
+      <div class="field grow"><label>Agent / feuille</label><select id="src">
+        <optgroup label="Agents">${f.agents.map((a) => opt('agent:' + a.id, `${a.nom} — ${a.PRODUITE || 0} à remettre${a.actif !== 'OUI' ? ' (inactif)' : ''}`)).join('')}</optgroup>
+        ${f.feuilles_non_rattachees.length ? `<optgroup label="Feuilles sans agent correspondant">${f.feuilles_non_rattachees.map((x) => opt('feuille:' + x.nom, `${x.nom} (${x.total})`)).join('')}</optgroup>` : ''}
+        <optgroup label="Inconnu">${opt('inconnues', `Inconnu – non identifiées (${f.inconnues_libres})`)}</optgroup></select></div>
+      <div class="field"><label>Statut</label><select id="st">
+        <option value="PRODUITE">À remettre à l'agent</option><option value="REMISE_AGENT">Remises à l'agent</option>
+        <option value="REMISE_BENEFICIAIRE">Remises aux bénéficiaires</option><option value="">Tous</option></select></div></div>
+      <div id="info"></div><div id="tbl"></div></div>`;
+  const cols = [
+    { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' },
+    { label: 'Origine', render: (r) => (r.inconnu === 'OUI' ? `<span class="badge jaune">Inconnu</span>${r.attribue_par ? ` <span class="small muted">${r.attribue_par.startsWith('Réclamation') ? esc(r.attribue_par) : 'identifiée par ' + esc(r.attribue_par)}</span>` : ''}` : esc(r.agent_feuille)) },
+    { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) }, { label: 'Remise agent', render: (r) => fmtDate(r.date_remise_agent) },
+  ];
+  const table = dataTable($('#tbl'), {
+    rows: [], columns: cols, selectable: true, onRowClick: (r) => detailCarte(r.id),
+    placeholder: 'Rechercher n° carte, code d\'immatriculation, nom…', searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'attribue_par'],
+    actions: [
+      { label: 'Remettre à l\'agent', cls: 'primary', onClick: (rows, b) => remettre(rows, b) },
+      { label: 'Annuler la remise', onClick: (rows, b) => annuler(rows, b) },
+      { label: 'Retirer l\'identification « Inconnu »', cls: 'danger', onClick: (rows, b) => desattribuer(rows, b) },
+    ],
+  });
+  async function charger() {
+    const p = { statut };
+    if (source.startsWith('agent:')) p.agent_id = source.slice(6);
+    else if (source.startsWith('feuille:')) p.feuille = source.slice(8);
+    else p.inconnues_libres = true;
+    if (!$('#info')) return; // l'utilisateur a quitté la page
+    $('#info').innerHTML = source.startsWith('feuille:') ? '<div class="alert warn">Aucun agent ne correspond à cette feuille. Indiquez ce nom dans le champ « Nom de la feuille Excel » de l\'agent (menu Utilisateurs), ou choisissez l\'agent au moment de la remise.</div>'
+      : source === 'inconnues' ? '<div class="alert info">Ces cartes attendent qu\'un agent les identifie depuis son espace « Cartes Inconnu ». Une fois identifiées, elles apparaissent dans la liste de l\'agent.</div>' : '';
+    const rows = await api('cartes.liste', p);
+    if ($('#tbl')) { table.setRows(rows); table.clear(); }
+  }
+  $('#src').onchange = (e) => { source = e.target.value; charger(); };
+  $('#st').onchange = (e) => { statut = e.target.value; charger(); };
+  $('#exp').onclick = () => exporterXlsx('distribution.xlsx', table.filtered().map(carteExportRow), 'Distribution');
+
+  async function remettre(rows, btn) {
+    const ok = rows.filter((r) => r.statut === 'PRODUITE');
+    if (!ok.length) return toast('Aucune carte « produite » dans la sélection.', 'err');
+    let agentId = '';
+    if (ok.some((r) => !r.agent_id)) {
+      if (source === 'inconnues') return toast('Ces cartes doivent d\'abord être identifiées par un agent.', 'err');
+      const m = modal({ title: 'Choisir l\'agent destinataire', body: `<div class="field"><label>Agent</label><select id="ag">${f.agents.filter((a) => a.actif === 'OUI').map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}</option>`).join('')}</select></div>`,
+        foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="ok">Remettre</button>' });
+      agentId = await new Promise((res) => { $('#ok', m.el).onclick = () => { const v = $('#ag', m.el).value; m.close(); res(v); }; });
+      if (!agentId) return;
+    } else {
+      const nom = ok[0].agent_nom;
+      const plusieurs = new Set(ok.map((r) => r.agent_id)).size > 1;
+      if (!(await confirmer(`Remettre <b>${ok.length}</b> carte(s) à <b>${esc(plusieurs ? 'leurs agents respectifs' : nom)}</b> ?`, 'Remettre'))) return;
+    }
+    run(btn, async () => {
+      const r = await api('cartes.remettreAgent', { ids: ok.map((x) => x.id), agent_id: agentId });
+      toast(`${r.remises} carte(s) remise(s) à l'agent.` + (r.refus.length ? ` ${r.refus.length} refusée(s).` : ''), r.refus.length ? '' : 'ok');
+      charger();
+    });
+  }
+  async function annuler(rows, btn) {
+    const ok = rows.filter((r) => r.statut === 'REMISE_AGENT');
+    if (!ok.length) return toast('Seules les cartes « remises à l\'agent » peuvent être annulées.', 'err');
+    if (!(await confirmer(`Annuler la remise de <b>${ok.length}</b> carte(s) ? Elles redeviennent « produites ».`))) return;
+    run(btn, async () => { const r = await api('cartes.annulerRemiseAgent', { ids: ok.map((x) => x.id) }); toast(`${r.annulees} remise(s) annulée(s).`, 'ok'); charger(); });
+  }
+  async function desattribuer(rows, btn) {
+    const ok = rows.filter((r) => r.inconnu === 'OUI' && r.agent_id && r.statut === 'PRODUITE');
+    if (!ok.length) return toast('Sélectionnez des cartes « Inconnu » identifiées et pas encore remises.', 'err');
+    if (!(await confirmer(`Retirer l'identification de <b>${ok.length}</b> carte(s) ? Elles redeviennent visibles par tous les agents.`))) return;
+    run(btn, async () => { const r = await api('cartes.desattribuer', { ids: ok.map((x) => x.id) }); toast(`${r.retirees} carte(s) remise(s) en « Inconnu ».`, 'ok'); charger(); });
+  }
+  charger();
+};
+
+/* ---------- Import de la production ---------- */
+VIEWS.import = async (el) => {
+  const users = await api('utilisateurs.liste');
+  const agents = users.filter((u) => u.role === 'AGENT');
+  const idx = {};
+  agents.forEach((a) => { if (a.nom_feuille) idx[norm(a.nom_feuille)] = a; });
+  agents.forEach((a) => { if (!idx[norm(a.nom_complet)]) idx[norm(a.nom_complet)] = a; });
+  let fichier = null; let feuilles = [];
+  el.innerHTML = `<div class="page-head"><div><h1>Importer une production</h1>
+    <div class="muted">Fichier Excel avec <b>une feuille par agent</b> (le nom de la feuille = nom de l'agent) et éventuellement une feuille « Inconnu ».</div></div></div>
+    <div class="card"><div class="toolbar">
+      <div class="field grow"><label>Fichier Excel (.xlsx, .xls)</label><input type="file" id="file" accept=".xlsx,.xls,.csv"></div>
+      <div class="field" style="min-width:140px"><label>Ligne des en-têtes</label><input type="text" id="hdr" value="1" inputmode="numeric"></div></div>
+      <div id="preview"></div></div><div id="result"></div>`;
+  const lire = async () => {
+    const file = $('#file').files[0];
+    if (!file) return;
+    const hdr = Math.max(1, parseInt($('#hdr').value, 10) || 1);
+    $('#preview').innerHTML = loading('Lecture du fichier…');
+    const wb = XLSX.read(await file.arrayBuffer(), { cellDates: false });
+    fichier = file.name;
+    feuilles = wb.SheetNames.map((nom) => {
+      const lignes = XLSX.utils.sheet_to_json(wb.Sheets[nom], { defval: '', raw: false, range: hdr - 1, dateNF: 'dd/mm/yyyy' })
+        .filter((l) => Object.values(l).some((v) => String(v).trim() !== ''));
+      const inconnu = norm(nom).startsWith('inconnu');
+      const agent = inconnu ? null : idx[norm(nom)];
+      return { nom: nom.trim(), lignes, inconnu, agent, colonnes: lignes[0] ? Object.keys(lignes[0]) : [] };
+    }).filter((f) => f.lignes.length);
+    const total = feuilles.reduce((s, f) => s + f.lignes.length, 0);
+    const sansAgent = feuilles.filter((f) => !f.inconnu && !f.agent);
+    $('#preview').innerHTML = `<h3>Aperçu : ${feuilles.length} feuille(s), ${nf(total)} carte(s)</h3>
+      ${sansAgent.length ? `<div class="alert warn">${sansAgent.length} feuille(s) ne correspondent à aucun agent : ${sansAgent.map((f) => '<b>' + esc(f.nom) + '</b>').join(', ')}.
+        Elles seront importées et rattachées automatiquement dès qu'un agent aura ce « nom de feuille ».</div>` : ''}
+      <div class="table-wrap"><table><thead><tr><th>Feuille</th><th>Cartes</th><th>Rattachement</th><th>Colonnes</th></tr></thead><tbody>
+      ${feuilles.map((f) => `<tr><td><b>${esc(f.nom)}</b></td><td>${nf(f.lignes.length)}</td>
+        <td>${f.inconnu ? '<span class="badge jaune">Inconnu – visible par tous</span>' : f.agent ? `<span class="badge vert">${esc(f.agent.nom_complet)}</span>` : '<span class="badge rouge">Aucun agent</span>'}</td>
+        <td class="small muted">${esc(f.colonnes.join(', '))}</td></tr>`).join('')}</tbody></table></div>
+      <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="go" ${total ? '' : 'disabled'}>Importer ${nf(total)} carte(s) avec le statut « Produite »</button></div>`;
+    $('#go').onclick = (e) => importer(e.target);
+  };
+  $('#file').onchange = () => lire().catch((e) => { $('#preview').innerHTML = `<div class="alert err">Lecture impossible : ${esc(e.message)}</div>`; });
+  $('#hdr').onchange = () => lire().catch(() => {});
+
+  async function importer(btn) {
+    const taille = CFG.TAILLE_LOT_IMPORT || 1500;
+    // découpe en morceaux de « taille » lignes, en respectant les feuilles
+    const morceaux = []; let cur = []; let n = 0;
+    feuilles.forEach((f) => {
+      for (let i = 0; i < f.lignes.length; i += taille) {
+        const part = f.lignes.slice(i, i + taille);
+        if (n + part.length > taille && cur.length) { morceaux.push(cur); cur = []; n = 0; }
+        cur.push({ nom: f.nom, lignes: part }); n += part.length;
+      }
+    });
+    if (cur.length) morceaux.push(cur);
+    btn.disabled = true; $('#file').disabled = true;
+    $('#result').innerHTML = `<div class="card"><h3>Import en cours…</h3><div class="progress"><div id="bar" style="width:0"></div></div><div class="muted small" id="pg"></div></div>`;
+    let lotId = ''; let importees = 0; let doublons = 0; let rapprochees = 0; const rapport = {};
+    try {
+      for (let i = 0; i < morceaux.length; i++) {
+        $('#pg').textContent = `Envoi ${i + 1} / ${morceaux.length}…`;
+        const r = await api('cartes.importer', { lot_id: lotId, nom_fichier: fichier, feuilles: morceaux[i] });
+        lotId = r.lot_id; importees += r.importees; doublons += r.doublons;
+        r.rapport.forEach((x) => {
+          const o = rapport[x.feuille] || (rapport[x.feuille] = { ...x, importees: 0, doublons: 0 });
+          o.importees += x.importees; o.doublons += x.doublons;
+        });
+        rapprochees += r.rapprochees || 0;
+        $('#bar').style.width = Math.round(((i + 1) / morceaux.length) * 100) + '%';
+      }
+      const champs = { numero_carte: 'N° carte', code_immatriculation: 'Code immatriculation', code_famille: 'Code famille', nom_complet: 'Nom complet', prenom: 'Prénom', nom: 'Nom', sexe: 'Sexe', date_naissance: 'Naissance', telephone: 'Téléphone', commune: 'Commune', qualite: 'Qualité', matricule_adherent: 'Matricule adhérent' };
+      $('#result').innerHTML = `<div class="card"><div class="alert ok"><b>${nf(importees)}</b> carte(s) importée(s) avec le statut « Produite ». ${doublons ? `<b>${nf(doublons)}</b> doublon(s) ignoré(s) (n° de carte ou code d'immatriculation déjà présent).` : ''}</div>
+        ${rapprochees ? `<div class="alert info"><b>${nf(rapprochees)}</b> carte(s) correspondent à des réclamations traitées (même code d'immatriculation ou n° de carte) : elles ont été liées et les agents concernés notifiés.</div>` : ''}
+        <div class="table-wrap"><table><thead><tr><th>Feuille</th><th>Rattachement</th><th>Importées</th><th>Doublons</th><th>Colonnes reconnues</th></tr></thead><tbody>
+        ${Object.values(rapport).map((x) => `<tr><td>${esc(x.feuille)}</td><td>${esc(x.rattachement)}</td><td>${nf(x.importees)}</td><td>${nf(x.doublons)}</td>
+          <td class="small">${Object.entries(x.colonnes).map(([k, v]) => `${esc(champs[k] || k)} ← « ${esc(v)} »`).join('<br>') || '<span class="badge rouge">aucune</span>'}</td></tr>`).join('')}
+        </tbody></table></div><p class="muted small">Toutes les colonnes du fichier sont conservées et visibles dans le détail de chaque carte.</p>
+        <a class="btn primary" href="#/distribution">Aller à la distribution</a></div>`;
+    } catch (e) {
+      $('#result').innerHTML = `<div class="alert err">Import interrompu : ${esc(e.message)}<br>${nf(importees)} carte(s) déjà importée(s). Relancez l'import : les doublons seront ignorés.</div>`;
+    } finally { btn.disabled = false; $('#file').disabled = false; }
+  }
+};
+
+VIEWS.lots = async (el) => {
+  const lots = await api('lots.liste');
+  el.innerHTML = '<div class="page-head"><h1>Historique des imports</h1></div><div class="card" id="tbl"></div>';
+  dataTable($('#tbl'), {
+    rows: lots, columns: [{ label: 'Date', render: (r) => fmtDate(r.date_import, 1) }, { key: 'nom_fichier', label: 'Fichier' }, { key: 'importe_par', label: 'Importé par' },
+      { label: 'Cartes', render: (r) => nf(r.nb_cartes) }, { label: 'Doublons ignorés', render: (r) => nf(r.nb_doublons) }, { key: 'feuilles', label: 'Feuilles' }],
+    emptyText: 'Aucun import pour le moment.',
+  });
+};
+
+/* ---------- Réclamations : formulaires agent (repris des formulaires Kobo) ---------- */
+const REF = window.CMU_REF || { departements_par_region: {}, communes_par_departement: {}, liens: [], sexes: ['MASCULIN', 'FEMININ'], types_piece: [], types_beneficiaire: [], types_piece_paiement: [] };
+const DOCS_PIECE = { CNI: [['cni_recto', 'Photo du recto de la CNI'], ['cni_verso', 'Photo du verso de la CNI']], PASSEPORT: [['passeport', 'Photo de la première page du passeport']], EXTRAIT_DE_NAISSANCE: [['extrait_naissance', 'Photo de l\'extrait de naissance']] };
+const RE_TEL = /^7[05678][0-9]{7}$/;
+const opts = (list, sel = '', vide = '—') => `${vide !== null ? `<option value="">${vide}</option>` : ''}${list.map((v) => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(v)}</option>`).join('')}`;
+
+async function compresserImage(file, max = 900, q = 0.72) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Image illisible')); i.src = url; });
+    const r = Math.min(1, max / Math.max(img.width, img.height));
+    const c = document.createElement('canvas'); c.width = Math.round(img.width * r); c.height = Math.round(img.height * r);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const data = c.toDataURL('image/jpeg', q);
+    return { base64: data.split(',')[1], mime: 'image/jpeg', preview: data, taille: Math.round((data.length * 3) / 4 / 1024) };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+const photoInput = (key, label, requis) => `<div class="photo-box" style="margin-bottom:8px"><img alt="" data-preview="${key}" style="display:none">
+  <label class="btn sm">📷 ${esc(label)}${requis ? ' <span class="req">*</span>' : ''}<input type="file" accept="image/*" capture="environment" data-photo="${key}" hidden></label>
+  <span class="muted small" data-photo-info="${key}"></span></div>`;
+
+/** Bloc d'un bénéficiaire. estAdh : adhérent (« Lui même »). */
+function blocBeneficiaire(id, { estAdh, parrainage, type }) {
+  const existant = type === 'RETROUVE';
+  const liens = estAdh ? ['Lui même'] : REF.liens.filter((l) => l !== 'Lui même');
+  const pieces = REF.types_piece.filter((t) => t !== 'AUCUNE_PIÈCE' || !estAdh || parrainage);
+  return `<div class="grid g4">
+    <div class="field"><label>Lien avec l'adhérent <span class="req">*</span></label><select name="lien">${opts(liens, estAdh ? 'Lui même' : '', estAdh ? null : '—')}</select></div>
+    <div class="field"><label>Prénom(s) <span class="req">*</span></label><input type="text" name="prenom" maxlength="250" data-maj></div>
+    <div class="field"><label>Nom <span class="req">*</span></label><input type="text" name="nom" maxlength="250" data-maj></div>
+    <div class="field"><label>Sexe <span class="req">*</span></label><select name="sexe">${opts(REF.sexes)}</select></div>
+    <div class="field"><label>Date de naissance <span class="req">*</span></label><input type="date" name="date_naissance" max="${today()}"></div>
+    <div class="field"><label>Lieu de naissance <span class="req">*</span></label><input type="text" name="lieu_naissance" maxlength="250"></div>
+    <div class="field"><label>Téléphone ${existant ? '<span class="req">*</span>' : ''}</label><input type="tel" name="telephone" inputmode="numeric" maxlength="9" placeholder="771234567"></div>
+    <div class="field" data-wa style="display:none"><label>Ce numéro est-il sur WhatsApp ?</label><select name="whatsapp"><option value="">—</option><option>Oui</option></select></div>
+    <div class="field"><label>Type de pièce <span class="req">*</span></label><select name="type_piece">${opts(pieces)}</select></div>
+    <div class="field" data-num-piece><label>Numéro de la pièce <span class="req">*</span></label><input type="text" name="numero_piece" maxlength="20"></div>
+    ${existant && estAdh ? `<div class="field"><label>Code d'immatriculation</label><input type="text" name="code_immatriculation" maxlength="250"></div>
+      <div class="field"><label>Code famille</label><input type="text" name="code_famille" maxlength="250"></div>` : ''}
+  </div>
+  ${photoInput(id + ':photo', 'Photo du bénéficiaire', !existant)}
+  <div data-docs></div>`;
+}
+
+VIEWS['nouvelle-reclamation'] = async (el) => {
+  let type = '';
+  const photos = {};
+  let n = 0;
+  const regions = (CFG.REGIONS_ACTIVES && CFG.REGIONS_ACTIVES.length) ? CFG.REGIONS_ACTIVES : Object.keys(REF.departements_par_region).sort();
+  el.innerHTML = `<div class="page-head"><div><h1>Nouvelle réclamation</h1><div class="muted">Mêmes champs et mêmes règles que les formulaires Kobo.</div></div></div>
+    <div class="choice-grid" style="margin-bottom:16px">
+      <button class="choice" data-type="NON_RETROUVE"><h3>Formulaire 1 – Adhérent non retrouvé</h3><div class="muted">« Importation bénéficiaires SEN-CSU » : l'adhérent et/ou ses personnes à charge ne figurent pas dans les cartes produites. Photo obligatoire pour chaque bénéficiaire.</div></button>
+      <button class="choice" data-type="RETROUVE"><h3>Formulaire 2 – Adhérent existant</h3><div class="muted">« Réclamation (adhérent existant) » : l'adhérent a reçu sa carte, mais des personnes à charge n'ont pas été retrouvées. Téléphone obligatoire.</div></button>
+    </div><div id="form"></div>`;
+  $$('.choice', el).forEach((b) => { b.onclick = () => { type = b.dataset.type; $$('.choice', el).forEach((x) => x.classList.toggle('active', x === b)); renderForm(); }; });
+
+  const parrainage = () => /^Parrainage_/.test(($('#rf [name=type_beneficiaire]') || {}).value || '');
+
+  function renderForm() {
+    n = 0; Object.keys(photos).forEach((k) => delete photos[k]);
+    const typesBenef = REF.types_beneficiaire.filter((t) => type === 'NON_RETROUVE' || !/^Parrainage_/.test(t));
+    $('#form').innerHTML = `<form id="rf" novalidate>
+      <div class="card"><h2>Informations d'adhésion</h2><div class="grid g3">
+        <div class="field"><label>Date d'adhésion</label><input type="date" value="${today()}" disabled></div>
+        <div class="field"><label>Type de bénéficiaires <span class="req">*</span></label><select name="type_beneficiaire">${opts(typesBenef, 'Adhesion Familiale', null)}</select></div>
+        <div class="field" id="denom" style="display:none"><label id="denom-l">Dénomination <span class="req">*</span></label><input type="text" name="denomination" maxlength="250"></div></div></div>
+      <div class="card"><h2>Localisation de l'adhérent</h2><div class="grid g3">
+        <div class="field"><label>Région de résidence <span class="req">*</span></label><select name="region">${opts(regions, regions.length === 1 ? regions[0] : '')}</select></div>
+        <div class="field"><label>Département <span class="req">*</span></label><select name="departement"></select></div>
+        <div class="field"><label>Commune <span class="req">*</span></label><select name="commune"></select></div></div></div>
+      ${type === 'RETROUVE' ? `<div class="card" id="recherche"><h2>Retrouver l'adhérent</h2>
+        <div class="toolbar"><div class="field grow"><label>Code d'immatriculation de l'adhérent</label><input type="text" id="code-rech" placeholder="Code figurant sur sa carte"></div>
+        <button type="button" class="btn" id="btn-rech">Rechercher dans les cartes produites</button></div><div id="rech-res"></div></div>` : ''}
+      <div class="card"><div class="page-head" style="margin-bottom:8px"><h2 style="margin:0" id="titre-benef"></h2>
+        <button type="button" class="btn" id="add-b"></button></div><div id="benefs"></div></div>
+      <div class="card"><h2>Paiement des frais d'adhésion et des cotisations</h2>
+        <div class="alert info small" id="nb-benef"></div><div class="grid g4">
+        <div class="field"><label>Droit d'adhésion payé ? <span class="req">*</span></label><select name="paiement_adhesion">${opts(['Oui'], 'Oui')}</select></div>
+        <div class="field"><label>Date de paiement de l'adhésion <span class="req">*</span></label><input type="date" name="date_paiement_adhesion" value="${today()}" max="${today()}"></div>
+        <div class="field"><label>Type de pièce (paiement adhésion) <span class="req">*</span></label><select name="type_piece_paiement_adhesion">${opts(REF.types_piece_paiement, 'REÇU')}</select></div>
+        <div class="field"><label>Cotisation payée ? <span class="req">*</span></label><select name="cotisation">${opts(['Oui'], 'Oui')}</select></div>
+        <div class="field"><label>Date d'opération de la cotisation <span class="req">*</span></label><input type="date" name="date_operation_cotisation" value="${today()}"></div>
+        <div class="field"><label>Date de cotisation <span class="req">*</span></label><input type="date" name="date_cotisation" value="${today()}"></div>
+        <div class="field"><label>Durée de la cotisation</label><input type="text" value="Annuelle" disabled></div>
+        <div class="field"><label>Type de pièce (cotisation) <span class="req">*</span></label><select name="type_piece_cotisation">${opts(REF.types_piece_paiement, 'REÇU')}</select></div></div>
+        ${photoInput('recu', 'Photo du reçu de paiement', false)}</div>
+      <div class="card"><div class="field"><label>Observation (facultatif)</label><textarea name="observation"></textarea></div>
+        <div id="ferr"></div><div id="fpg"></div><button type="submit" class="btn primary">Envoyer la réclamation</button></div></form>`;
+    const f = $('#rf');
+    const majDeps = () => {
+      const deps = REF.departements_par_region[f.elements.region.value] || [];
+      f.elements.departement.innerHTML = opts(deps, deps.length === 1 ? deps[0] : ''); majCommunes();
+    };
+    const majCommunes = () => { f.elements.commune.innerHTML = opts(REF.communes_par_departement[f.elements.departement.value] || []); };
+    f.elements.region.onchange = majDeps; f.elements.departement.onchange = majCommunes; majDeps();
+    let etatP = parrainage();
+    f.elements.type_beneficiaire.onchange = () => { majParrainage(); if (parrainage() !== etatP) { etatP = parrainage(); reconstruire(); } };
+    majParrainage(); reconstruire();
+    $('#add-b').onclick = () => ajouter(false);
+    if ($('#btn-rech')) $('#btn-rech').onclick = (e) => rechercher(e.target);
+
+    f.addEventListener('input', (e) => {
+      if (e.target.matches('[data-maj]')) { const p = e.target.selectionStart; e.target.value = e.target.value.toUpperCase(); e.target.setSelectionRange(p, p); }
+      if (e.target.name === 'telephone') { e.target.value = e.target.value.replace(/\D/g, ''); const wa = $('[data-wa]', e.target.closest('[data-person]')); wa.style.display = e.target.value ? '' : 'none'; }
+    });
+    f.addEventListener('change', async (e) => {
+      if (e.target.name === 'type_piece') majDocs(e.target.closest('[data-person]'));
+      const inp = e.target.closest('[data-photo]');
+      if (!inp || !inp.files[0]) return;
+      const key = inp.dataset.photo;
+      try {
+        const p = await compresserImage(inp.files[0], key.endsWith(':photo') ? 900 : 1400, key.endsWith(':photo') ? 0.72 : 0.75);
+        photos[key] = p;
+        const img = $(`[data-preview="${CSS.escape(key)}"]`); img.src = p.preview; img.style.display = '';
+        $(`[data-photo-info="${CSS.escape(key)}"]`).textContent = `${p.taille} Ko`;
+      } catch (err) { toast(err.message, 'err'); }
+    });
+    f.addEventListener('click', (e) => {
+      const del = e.target.closest('[data-del]');
+      if (del) { const id = del.dataset.del; Object.keys(photos).forEach((k) => { if (k.startsWith(id + ':')) delete photos[k]; }); $(`[data-person="${id}"]`).remove(); renumeroter(); }
+    });
+    f.onsubmit = (e) => { e.preventDefault(); envoyer($('button[type=submit]', f)); };
+  }
+  function majParrainage() {
+    const tb = $('#rf [name=type_beneficiaire]').value;
+    const p = /^Parrainage_/.test(tb);
+    $('#denom').style.display = p ? '' : 'none';
+    $('#denom-l').innerHTML = (/Daara/.test(tb) ? 'Dénomination du Daara' : 'Dénomination de l\'école') + ' <span class="req">*</span>';
+    $('#titre-benef').textContent = p ? 'Bénéficiaires parrainés (chacun enregistré comme adhérent « Lui même »)' : type === 'RETROUVE' ? 'Bénéficiaires : l\'adhérent (carte reçue) puis ses personnes à charge non retrouvées' : 'Bénéficiaires : l\'adhérent puis ses personnes à charge';
+    $('#add-b').textContent = p ? '+ Ajouter un bénéficiaire' : '+ Ajouter une personne à charge';
+  }
+  function reconstruire() {
+    // conserve les valeurs saisies quand on change le type de bénéficiaires
+    const anciens = $$('#benefs [data-person]').map(lirePersonne);
+    $('#benefs').innerHTML = ''; Object.keys(photos).forEach((k) => { if (k !== 'recu') delete photos[k]; }); n = 0;
+    ajouter(true);
+    if (type === 'RETROUVE' && !parrainage()) ajouter(false);
+    for (let i = $$('#benefs [data-person]').length; i < anciens.length; i++) ajouter(false);
+    $$('#benefs [data-person]').forEach((b, i) => { if (anciens[i]) remplir(b, anciens[i], true); });
+  }
+  function ajouter(premier) {
+    const id = 'b' + (++n);
+    const estAdh = premier || parrainage();
+    $('#benefs').insertAdjacentHTML('beforeend', `<div class="person ${estAdh ? 'adh' : 'pac'}" data-person="${id}" data-adh="${estAdh ? 1 : 0}">
+      <div class="person-head"><b data-num></b>${premier ? '' : `<button type="button" class="btn sm danger" data-del="${id}">Retirer</button>`}</div>
+      ${blocBeneficiaire(id, { estAdh, parrainage: parrainage(), type })}</div>`);
+    renumeroter();
+  }
+  function renumeroter() {
+    let pac = 0;
+    $$('#benefs [data-person]').forEach((b, i) => {
+      $('[data-num]', b).textContent = parrainage() ? `Bénéficiaire ${i + 1}` : i === 0 ? (type === 'RETROUVE' ? 'Adhérent (a reçu sa carte)' : 'Adhérent') : `Personne à charge ${++pac}`;
+    });
+    $('#nb-benef').innerHTML = `👥 Nombre de bénéficiaires du ménage : <b>${$$('#benefs [data-person]').length}</b>`;
+  }
+  function majDocs(bloc) {
+    const id = bloc.dataset.person;
+    const tp = $('[name=type_piece]', bloc).value;
+    $('[data-num-piece]', bloc).style.display = tp === 'AUCUNE_PIÈCE' ? 'none' : '';
+    Object.keys(photos).forEach((k) => { if (k.startsWith(id + ':') && !k.endsWith(':photo')) delete photos[k]; });
+    $('[data-docs]', bloc).innerHTML = (DOCS_PIECE[tp] || []).map(([k, l]) => photoInput(`${id}:${k}`, l, false)).join('');
+  }
+  function remplir(bloc, v, garderLien) {
+    Object.entries(v).forEach(([k, val]) => {
+      const i = $(`[name="${k}"]`, bloc);
+      if (!i || (k === 'lien' && !garderLien) || val === undefined) return;
+      if (i.tagName === 'SELECT' && ![...i.options].some((o) => o.value === val)) return;
+      i.value = val;
+    });
+    $('[data-wa]', bloc).style.display = $('[name=telephone]', bloc).value ? '' : 'none';
+    majDocs(bloc);
+  }
+  function lirePersonne(bloc) {
+    const o = {};
+    $$('input[name], select[name]', bloc).forEach((i) => { o[i.name] = i.value.trim(); });
+    return o;
+  }
+  async function rechercher(btn) {
+    const code = $('#code-rech').value.trim();
+    if (!code) return toast('Saisissez le code d\'immatriculation.', 'err');
+    await run(btn, async () => {
+      const r = await api('cartes.rechercheCode', { code });
+      if (!r.cartes.length) { $('#rech-res').innerHTML = '<div class="alert warn">Aucune carte produite avec ce code. Vous pouvez remplir le formulaire manuellement.</div>'; return; }
+      const c = r.cartes[0];
+      const sexe = /^f/i.test(c.sexe) ? 'FEMININ' : /^m/i.test(c.sexe) ? 'MASCULIN' : '';
+      const adh = $('#benefs [data-person]');
+      remplir(adh, { prenom: (c.prenom || c.nom_complet.split(' ').slice(0, -1).join(' ')).toUpperCase(), nom: (c.nom || c.nom_complet.split(' ').slice(-1)[0] || '').toUpperCase(),
+        sexe, date_naissance: /^\d{4}-\d{2}-\d{2}$/.test(c.date_naissance) ? c.date_naissance : '', telephone: (c.telephone || '').replace(/\D/g, '').slice(-9),
+        code_immatriculation: c.code_immatriculation || code, code_famille: c.code_famille });
+      $('#rech-res').innerHTML = `<div class="alert ok">Adhérent trouvé : <b>${esc(c.nom_complet)}</b> – carte ${esc(c.numero_carte || c.code_immatriculation)} ${badge(LIB.carte, c.statut)}. Ses informations ont été reportées ci-dessous : vérifiez-les et complétez les champs manquants.</div>
+        ${r.famille.length ? `<h3>Membres de la famille déjà produits (${r.famille.length})</h3><div class="table-wrap"><table><thead><tr><th>N° carte</th><th>Code immat.</th><th>Nom</th><th>Lien</th><th>Naissance</th><th>Statut</th></tr></thead><tbody>
+        ${r.famille.map((m) => `<tr><td>${esc(m.numero_carte)}</td><td>${esc(m.code_immatriculation)}</td><td>${esc(m.nom_complet)}</td><td>${esc(m.qualite)}</td><td>${esc(m.date_naissance)}</td><td>${badge(LIB.carte, m.statut)}</td></tr>`).join('')}
+        </tbody></table></div><p class="muted small">Ne déclarez que les personnes à charge qui ne figurent pas dans cette liste.</p>` : '<p class="muted small">Aucun autre membre de la famille n\'a été trouvé dans les cartes produites.</p>'}`;
+    });
+  }
+  function valider(payload) {
+    const err = [];
+    const p = payload.paiement;
+    if (/^Parrainage_/.test(payload.type_beneficiaire) && !payload.denomination) err.push('Indiquez la dénomination du Daara / de l\'école.');
+    if (!payload.region || !payload.departement || !payload.commune) err.push('Région, département et commune sont obligatoires.');
+    if (type === 'RETROUVE' && payload.beneficiaires.length < 2) err.push('Ajoutez au moins une personne à charge non retrouvée.');
+    payload.beneficiaires.forEach((b, i) => {
+      const qui = $$('#benefs [data-num]')[i].textContent;
+      const manque = [];
+      if (!b.lien) manque.push('lien'); if (!b.prenom) manque.push('prénom'); if (!b.nom) manque.push('nom'); if (!b.sexe) manque.push('sexe');
+      if (!b.date_naissance) manque.push('date de naissance'); if (!b.lieu_naissance) manque.push('lieu de naissance');
+      if (type === 'RETROUVE' && !b.telephone) manque.push('téléphone');
+      if (!b.type_piece) manque.push('type de pièce'); else if (b.type_piece !== 'AUCUNE_PIÈCE' && !b.numero_piece) manque.push('numéro de pièce');
+      if (type === 'NON_RETROUVE' && !photos[b._id + ':photo']) manque.push('photo');
+      if (manque.length) err.push(`${qui} : ${manque.join(', ')}.`);
+      if (b.telephone && !RE_TEL.test(b.telephone)) err.push(`${qui} : le téléphone doit commencer par 70/75/76/77/78 suivi de 7 chiffres.`);
+      if (b.date_naissance > today()) err.push(`${qui} : la date de naissance ne peut pas être dans le futur.`);
+    });
+    if (!p.date_paiement_adhesion || !p.date_operation_cotisation || !p.date_cotisation || !p.type_piece_paiement_adhesion || !p.type_piece_cotisation) err.push('Complétez la partie paiement.');
+    if (p.date_paiement_adhesion > today()) err.push('La date de paiement de l\'adhésion ne peut pas être dans le futur.');
+    return err;
+  }
+  async function envoyer(btn) {
+    const f = $('#rf');
+    const v = (k) => (f.elements[k] ? f.elements[k].value.trim() : '');
+    const payload = { type, type_beneficiaire: v('type_beneficiaire'), denomination: v('denomination'), region: v('region'),
+      departement: v('departement'), commune: v('commune'), observation: v('observation'),
+      beneficiaires: $$('#benefs [data-person]').map((b) => Object.assign(lirePersonne(b), { _id: b.dataset.person })),
+      paiement: { paiement_adhesion: v('paiement_adhesion'), date_paiement_adhesion: v('date_paiement_adhesion'), type_piece_paiement_adhesion: v('type_piece_paiement_adhesion'),
+        cotisation: v('cotisation'), date_operation_cotisation: v('date_operation_cotisation'), date_cotisation: v('date_cotisation'), type_piece_cotisation: v('type_piece_cotisation') } };
+    const err = valider(payload);
+    if (err.length) { $('#ferr').innerHTML = `<div class="alert err">${err.map(esc).join('<br>')}</div>`; $('#ferr').scrollIntoView({ block: 'center' }); return; }
+    $('#ferr').innerHTML = '';
+    await run(btn, async () => {
+      // 1. téléversement des photos une par une (plus fiable sur réseau mobile)
+      const cles = Object.keys(photos).filter((k) => k === 'recu' || payload.beneficiaires.some((b) => k.startsWith(b._id + ':')));
+      const ids = {};
+      for (let i = 0; i < cles.length; i++) {
+        $('#fpg').innerHTML = `<div class="muted small">Envoi des photos ${i + 1} / ${cles.length}…</div><div class="progress"><div style="width:${Math.round((i / cles.length) * 100)}%"></div></div>`;
+        const ph = photos[cles[i]];
+        if (!ph.id) ph.id = (await api('photos.televerser', { base64: ph.base64, mime: ph.mime })).id;
+        ids[cles[i]] = ph.id;
+      }
+      $('#fpg').innerHTML = '<div class="muted small">Enregistrement de la réclamation…</div>';
+      payload.paiement.photo_recu_id = ids.recu || '';
+      payload.beneficiaires.forEach((b) => {
+        b.photo_id = ids[b._id + ':photo'] || '';
+        b.docs = {};
+        ['cni_recto', 'cni_verso', 'passeport', 'extrait_naissance'].forEach((k) => { if (ids[`${b._id}:${k}`]) b.docs[k] = ids[`${b._id}:${k}`]; });
+        delete b._id;
+      });
+      try {
+        const r = await api('reclamations.creer', payload);
+        modal({ title: 'Réclamation envoyée', body: `<div class="alert ok">Votre réclamation <b>${esc(r.numero)}</b> a été enregistrée${r.tsi ? ` et affectée à <b>${esc(r.tsi)}</b>` : ''}.</div>
+          <p>Vous serez notifié dès qu'elle sera traitée.</p>`, foot: '<a class="btn" href="#/nouvelle-reclamation" data-close>Nouvelle réclamation</a><a class="btn primary" href="#/mes-reclamations" data-close>Mes réclamations</a>' });
+        type = ''; $$('.choice', el).forEach((x) => x.classList.remove('active')); $('#form').innerHTML = '';
+        chargerNotifs();
+      } finally { if ($('#fpg')) $('#fpg').innerHTML = ''; }
+    });
+  }
+};
+
+/* ---------- Réclamations : listes ---------- */
+const colsRec = (avecAgent, avecTsi) => [
+  { label: 'N°', render: (r) => `<b>${esc(r.numero)}</b>${S.user.role === 'AGENT' && r.vue_par_agent !== 'OUI' ? ' <span class="badge bleu">Nouveau</span>' : ''}` },
+  { label: 'Type', render: (r) => esc(LIB.typeRec[r.type] || r.type) }, { label: 'Date', render: (r) => fmtDate(r.date_creation, 1) },
+  ...(avecAgent ? [{ key: 'agent_nom', label: 'Agent' }] : []), { key: 'commune', label: 'Commune' },
+  ...(avecTsi ? [{ label: 'TSI', render: (r) => esc(r.tsi_nom || '—') }] : []),
+  { label: 'Statut', render: (r) => badge(LIB.rec, r.statut) },
+  { label: 'Résultat', render: (r) => `<span class="badge vert">${nf(r.nb_retrouves)} retrouvé(s)</span> <span class="badge rouge">${nf(r.nb_non_retrouves)} non retr.</span>${Number(r.nb_a_traiter) ? ` <span class="badge orange">${nf(r.nb_a_traiter)} à traiter</span>` : ''}` },
+];
+const searchRec = ['numero', 'agent_nom', 'commune', 'tsi_nom', 'mutuelle', 'numero_carte_adherent'];
+
+VIEWS['mes-reclamations'] = async (el) => {
+  const rows = await api('reclamations.liste');
+  el.innerHTML = `<div class="page-head"><div><h1>Mes réclamations</h1><div class="muted">Suivez le traitement de vos réclamations par les TSI.</div></div>
+    <a class="btn primary" href="#/nouvelle-reclamation">+ Nouvelle réclamation</a></div><div class="card" id="tbl"></div>`;
+  dataTable($('#tbl'), { rows, columns: colsRec(false, false), searchKeys: searchRec, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; }, emptyText: 'Aucune réclamation envoyée.' });
+};
+
+VIEWS['a-traiter'] = async (el) => {
+  const rows = await api('reclamations.liste');
+  let onglet = 'ouvertes';
+  el.innerHTML = `<div class="page-head"><div><h1>Réclamations à traiter</h1><div class="muted">Les réclamations vous sont réparties automatiquement et équitablement.</div></div></div>
+    <div class="tabs" id="tabs"></div><div class="card" id="tbl"></div>`;
+  const f = () => rows.filter((r) => (onglet === 'ouvertes' ? r.statut !== 'TRAITEE' : onglet === 'traitees' ? r.statut === 'TRAITEE' : true));
+  const t = dataTable($('#tbl'), { rows: [], columns: colsRec(true, false), searchKeys: searchRec, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; }, emptyText: 'Rien à traiter pour le moment 👍' });
+  const tabs = () => {
+    $('#tabs').innerHTML = [['ouvertes', 'À traiter'], ['traitees', 'Traitées'], ['toutes', 'Toutes']].map(([k, l]) => `<button class="${k === onglet ? 'active' : ''}" data-k="${k}">${l}</button>`).join('');
+    $$('#tabs button').forEach((b) => { b.onclick = () => { onglet = b.dataset.k; tabs(); t.setRows(f()); }; });
+  };
+  tabs(); t.setRows(f());
+};
+
+VIEWS.reclamations = async (el) => {
+  const [users] = await Promise.all([api('utilisateurs.liste')]);
+  const tsis = users.filter((u) => u.role === 'TSI');
+  el.innerHTML = `<div class="page-head"><div><h1>Réclamations</h1></div><div class="btn-row">
+      <button class="btn" id="redis">Répartir les non affectées</button><a class="btn primary" href="#/export">Exporter avec photos</a></div></div>
+    <div class="card"><div class="toolbar">
+      <div class="field"><label>Statut</label><select id="f-st"><option value="">Tous</option>${Object.entries(LIB.rec).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></div>
+      <div class="field"><label>Type</label><select id="f-ty"><option value="">Tous</option>${Object.entries(LIB.typeRec).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+      <div class="field"><label>TSI</label><select id="f-tsi"><option value="">Tous</option>${tsis.map((u) => `<option value="${esc(u.id)}">${esc(u.nom_complet)}</option>`).join('')}</select></div></div>
+      <div id="tbl"></div></div>`;
+  const t = dataTable($('#tbl'), { rows: [], columns: colsRec(true, true), searchKeys: searchRec, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; } });
+  const charger = async () => t.setRows(await api('reclamations.liste', { statut: $('#f-st').value, type: $('#f-ty').value, tsi_id: $('#f-tsi').value }));
+  ['#f-st', '#f-ty', '#f-tsi'].forEach((s) => { $(s).onchange = charger; });
+  $('#redis').onclick = (e) => run(e.target, async () => { const r = await api('reclamations.redistribuer'); toast(r.message || `${r.reparties} réclamation(s) réparties.`, 'ok'); charger(); });
+  charger();
+};
+
+/* ---------- Détail / traitement d'une réclamation ---------- */
+const DOC_LIB = { cni_recto: 'CNI recto', cni_verso: 'CNI verso', passeport: 'Passeport', extrait_naissance: 'Extrait de naissance' };
+const dateAff = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d.slice(8, 10) + '/' + d.slice(5, 7) + '/' + d.slice(0, 4) : esc(d || ''));
+
+VIEWS.reclamation = async (el, id) => {
+  const d = await api('reclamations.detail', { id, avec_photos: true });
+  const r = d.reclamation;
+  const peutTraiter = S.user.role === 'ADMIN' || (S.user.role === 'TSI' && r.tsi_id === S.user.id);
+  const retour = S.user.role === 'AGENT' ? '#/mes-reclamations' : S.user.role === 'TSI' ? '#/a-traiter' : '#/reclamations';
+  const lignes = d.lignes.slice().sort((a, b) => a.ordre - b.ordre);
+  const corr = d.correspondances || {};
+  const photo = (l) => (l.photo_id && d.photos?.[l.photo_id] ? `<img class="thumb big" src="${d.photos[l.photo_id]}" alt="Photo" data-zoom>` : '<div class="thumb big" style="display:grid;place-items:center" title="Pas de photo">—</div>');
+  const docs = (l) => Object.entries(DOC_LIB).filter(([k]) => l.photos_docs?.[k]).map(([k, lib]) => `<button type="button" class="btn sm" data-doc="${esc(l.photos_docs[k])}">📄 ${esc(lib)}</button>`).join(' ');
+  const ident = (l) => `<div><b>${esc(l.prenom)} ${esc(l.nom)}</b> ${l.role === 'ADHERENT' ? '<span class="badge vert">Adhérent</span>' : `<span class="badge bleu">${esc(l.lien)}</span>`} ${badge(LIB.ligne, l.statut)}</div>
+    <div class="muted small">${esc(l.sexe)} · né(e) le ${dateAff(l.date_naissance)} à ${esc(l.lieu_naissance)} · ${esc(l.type_piece || '')}${l.numero_piece ? ' n° ' + esc(l.numero_piece) : ''}${l.telephone ? ' · Tél : ' + esc(l.telephone) + (l.whatsapp ? ' (WhatsApp)' : '') : ''}
+    ${l.code_immatriculation ? ' · Code immat. : <b>' + esc(l.code_immatriculation) + '</b>' : ''}${l.code_famille ? ' · Code famille : ' + esc(l.code_famille) : ''}</div>
+    <div class="btn-row" style="margin-top:6px">${docs(l)}</div>`;
+  const carteLiee = (l) => { const c = d.cartes?.[l.id]; return c ? `<div class="small" style="margin-top:6px">🪪 Carte liée : <b>${esc(c.numero_carte || c.code_immatriculation)}</b> ${badge(LIB.carte, c.statut)}${c.agent_nom ? ' – ' + esc(c.agent_nom) : ''}</div>` : ''; };
+  const resultat = (l) => (l.statut === 'RETROUVE_PRODUITE' ? `<div class="alert ok" style="margin:8px 0 0">Retrouvé et produite – carte <b>${esc(l.numero_carte || '')}</b>${l.code_immat_produit ? ' · code immat. <b>' + esc(l.code_immat_produit) + '</b>' : ''}${l.commentaire_tsi ? '<br>' + esc(l.commentaire_tsi) : ''}</div>`
+    : l.statut === 'NON_RETROUVE' ? `<div class="alert err" style="margin:8px 0 0">Non retrouvé${l.commentaire_tsi ? ' – ' + esc(l.commentaire_tsi) : ''}</div>` : '') + carteLiee(l);
+  const suggestions = (l) => {
+    const c = corr[l.id] || [];
+    if (!c.length) return '<div class="muted small">Aucune carte produite ne correspond pour l\'instant (code, nom et date de naissance).</div>';
+    return `<div class="small"><b>Cartes produites correspondantes :</b>${c.map((x) => `<div class="btn-row" style="margin-top:4px">
+      <button type="button" class="btn sm" data-use="${esc(l.id)}" data-carte="${esc(x.id)}" data-num="${esc(x.numero_carte)}" data-code="${esc(x.code_immatriculation)}">Utiliser</button>
+      <span>${esc(x.numero_carte || '—')} · ${esc(x.code_immatriculation || 'sans code')} · ${esc(x.nom_complet)} · ${esc(x.date_naissance)} ${badge(LIB.carte, x.statut)} <span class="muted">(${esc(x.motif)}${x.agent_nom ? ', ' + esc(x.agent_nom) : ', sans agent'})</span></span></div>`).join('')}</div>`;
+  };
+  const ctrl = (l) => (l.statut === 'CARTE_RECUE' ? '<div class="muted small" style="margin-top:8px">Adhérent déjà en possession de sa carte : rien à traiter.</div>' : `
+    <div class="radio-row">
+      <label><input type="radio" name="st-${l.id}" value="RETROUVE_PRODUITE" ${l.statut === 'RETROUVE_PRODUITE' ? 'checked' : ''}><span>✅ Retrouvé et produite</span></label>
+      <label><input type="radio" name="st-${l.id}" value="NON_RETROUVE" ${l.statut === 'NON_RETROUVE' ? 'checked' : ''}><span>❌ Non retrouvé</span></label>
+      <label><input type="radio" name="st-${l.id}" value="A_TRAITER" ${l.statut === 'A_TRAITER' ? 'checked' : ''}><span>À traiter</span></label></div>
+    <div class="grid g3"><div class="field"><label>N° de la carte produite</label><input type="text" data-num="${l.id}" value="${esc(l.numero_carte)}"></div>
+      <div class="field"><label>Code d'immatriculation produit</label><input type="text" data-code="${l.id}" value="${esc(l.code_immat_produit)}"></div>
+      <div class="field"><label>Commentaire</label><input type="text" data-com="${l.id}" value="${esc(l.commentaire_tsi)}"></div></div>
+    <input type="hidden" data-carte-id="${l.id}" value="${esc(l.carte_id)}">${suggestions(l)}${carteLiee(l)}`);
+  const pay = r.paiement_adhesion ? `<dt>Paiement adhésion</dt><dd>${esc(r.paiement_adhesion)} le ${dateAff(r.date_paiement_adhesion)} (${esc(r.type_piece_paiement_adhesion)})</dd>
+    <dt>Cotisation</dt><dd>${esc(r.cotisation)} – opération ${dateAff(r.date_operation_cotisation)}, cotisation ${dateAff(r.date_cotisation)}, ${esc(r.duree)} (${esc(r.type_piece_cotisation)})</dd>` : '';
+  el.innerHTML = `<div class="page-head"><div><a href="${retour}" class="small">← Retour</a><h1>Réclamation ${esc(r.numero)} ${badge(LIB.rec, r.statut)}</h1>
+      <div class="muted">${esc(LIB.typeRec[r.type])}${r.type_beneficiaire ? ' · ' + esc(r.type_beneficiaire) : ''}${r.denomination ? ' · ' + esc(r.denomination) : ''}</div></div>${S.user.role === 'ADMIN' ? '<div id="reaff"></div>' : ''}</div>
+    <div class="card"><div class="grid g2"><dl class="kv">
+      <dt>Agent</dt><dd>${esc(r.agent_nom)}</dd><dt>Envoyée le</dt><dd>${fmtDate(r.date_creation, 1)}</dd>
+      <dt>Localisation</dt><dd>${esc([r.commune, r.departement, r.region].filter(Boolean).join(', '))}</dd>
+      ${r.numero_carte_adherent ? `<dt>Code immat. adhérent</dt><dd>${esc(r.numero_carte_adherent)}</dd>` : ''}${pay}</dl>
+      <dl class="kv"><dt>TSI</dt><dd>${esc(r.tsi_nom || 'Non affectée')}</dd><dt>Traitée le</dt><dd>${fmtDate(r.date_traitement, 1) || '—'}</dd>
+      <dt>Observation</dt><dd>${esc(r.observation || '—')}</dd>${r.photo_recu_id ? `<dt>Reçu de paiement</dt><dd><button class="btn sm" data-doc="${esc(r.photo_recu_id)}">🧾 Voir le reçu</button></dd>` : ''}</dl></div></div>
+    <h2>Bénéficiaires</h2>
+    ${lignes.map((l) => `<div class="line-treat ${l.role === 'ADHERENT' ? 'adh' : 'pac'}">${photo(l)}<div>${ident(l)}${peutTraiter ? ctrl(l) : resultat(l)}</div></div>`).join('')}
+    ${peutTraiter && lignes.some((l) => l.statut !== 'CARTE_RECUE') ? '<div class="card btn-row" style="justify-content:flex-end"><button class="btn primary" id="save">Enregistrer le traitement</button></div>' : ''}`;
+  $$('[data-zoom]', el).forEach((img) => { img.onclick = () => modal({ title: 'Photo', body: `<img src="${img.src}" style="max-width:100%">` }); });
+  $$('[data-doc]', el).forEach((b) => {
+    b.onclick = async () => {
+      const m = modal({ title: b.textContent.replace(/^\S+\s/, ''), body: loading(), wide: true });
+      try { const ph = await api('reclamations.photos', { reclamation_id: r.id, ids: [b.dataset.doc] }); $('.modal-body', m.el).innerHTML = ph[b.dataset.doc] ? `<img src="${ph[b.dataset.doc]}" style="max-width:100%">` : '<div class="alert warn">Photo introuvable.</div>'; }
+      catch (e) { $('.modal-body', m.el).innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+    };
+  });
+  $$('[data-use]', el).forEach((b) => {
+    b.onclick = () => {
+      const lid = b.dataset.use;
+      $(`[data-num="${lid}"]`).value = b.dataset.num; $(`[data-code="${lid}"]`).value = b.dataset.code; $(`[data-carte-id="${lid}"]`).value = b.dataset.carte;
+      $(`input[name="st-${lid}"][value=RETROUVE_PRODUITE]`).checked = true;
+      toast('Carte sélectionnée. Enregistrez le traitement pour la lier.', '');
+    };
+  });
+  if ($('#save')) {
+    $('#save').onclick = (e) => run(e.target, async () => {
+      const payload = lignes.filter((l) => l.statut !== 'CARTE_RECUE').map((l) => ({
+        id: l.id, statut: ($(`input[name="st-${l.id}"]:checked`) || {}).value || 'A_TRAITER',
+        numero_carte: $(`[data-num="${l.id}"]`).value.trim(), code_immat_produit: $(`[data-code="${l.id}"]`).value.trim(),
+        carte_id: $(`[data-carte-id="${l.id}"]`).value, commentaire_tsi: $(`[data-com="${l.id}"]`).value.trim(),
+      }));
+      const res = await api('reclamations.traiter', { id: r.id, lignes: payload });
+      toast((res.statut === 'TRAITEE' ? 'Réclamation traitée. L\'agent est notifié.' : 'Traitement enregistré.') + (res.cartes_attribuees ? ` ${res.cartes_attribuees} carte(s) ajoutée(s) à la liste de l'agent.` : ''), 'ok');
+      route();
+    });
+  }
+  if ($('#reaff')) {
+    const users = await api('utilisateurs.liste');
+    const tsis = users.filter((u) => u.role === 'TSI' && u.actif === 'OUI');
+    $('#reaff').innerHTML = `<div class="btn-row"><select id="tsi-sel" style="width:auto">${tsis.map((u) => `<option value="${esc(u.id)}" ${u.id === r.tsi_id ? 'selected' : ''}>${esc(u.nom_complet)}</option>`).join('')}</select>
+      <button class="btn" id="reaff-btn">Réaffecter</button></div>`;
+    $('#reaff-btn').onclick = (e) => run(e.target, async () => { await api('reclamations.reaffecter', { id: r.id, tsi_id: $('#tsi-sel').value }); toast('Réclamation réaffectée.', 'ok'); route(); });
+  }
+  if (S.user.role === 'AGENT') chargerNotifs();
+};
+
+/* ---------- Export administrateur ---------- */
+VIEWS.export = async (el) => {
+  el.innerHTML = `<div class="page-head"><div><h1>Export des réclamations</h1>
+    <div class="muted">Une ligne par bénéficiaire, <b>les personnes à charge au-dessus de leur adhérent</b>, avec les colonnes du fichier d'import SEN-CSU (identiques aux formulaires Kobo).</div></div></div>
+    <div class="card"><div class="grid g3">
+      <div class="field"><label>Formulaire</label><select id="e-ty"><option value="">Tous</option>${Object.entries(LIB.typeRec).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
+      <div class="field"><label>Statut de la réclamation</label><select id="e-st"><option value="">Tous</option>${Object.entries(LIB.rec).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></div>
+      <div class="field"><label>Résultat par personne</label><select id="e-sl"><option value="">Tous</option>
+        <option value="NON_RETROUVE">Non retrouvés uniquement</option><option value="RETROUVE_PRODUITE">Retrouvés et produits uniquement</option><option value="A_TRAITER">À traiter uniquement</option></select></div>
+      <div class="field"><label>Du</label><input type="date" id="e-du"></div><div class="field"><label>Au</label><input type="date" id="e-au"></div>
+      <div class="field"><label>Format</label><select id="e-fmt"><option value="complet">Suivi + colonnes SEN-CSU + photos intégrées</option><option value="import">Colonnes SEN-CSU uniquement (fichier d'import)</option></select></div></div>
+      <label style="display:flex;gap:8px;align-items:center;margin-bottom:12px"><input type="checkbox" id="e-zip"> Télécharger aussi les photos des bénéficiaires (ZIP, fichiers nommés comme la colonne NomPhoto)</label>
+      <div class="alert info small">Avec un filtre « Résultat », l'adhérent est conservé sous ses personnes à charge pour garder le regroupement familial.</div>
+      <button class="btn primary" id="go">Générer l'export</button><div id="e-pg" style="margin-top:12px"></div></div>`;
+  $('#go').onclick = (e) => run(e.target, async () => {
+    const pg = $('#e-pg');
+    pg.innerHTML = loading('Récupération des réclamations…');
+    const rows = await api('reclamations.export', { type: $('#e-ty').value, statut: $('#e-st').value, statut_ligne: $('#e-sl').value, du: $('#e-du').value, au: $('#e-au').value });
+    if (!rows.length) { pg.innerHTML = '<div class="alert warn">Aucune donnée pour ces filtres.</div>'; return; }
+    const complet = $('#e-fmt').value === 'complet';
+    const zip = $('#e-zip').checked;
+    const photos = {};
+    if (complet || zip) {
+      const ids = [...new Set(rows.map((r) => r.suivi.photo_id).filter(Boolean))];
+      for (let i = 0; i < ids.length; i += 15) {
+        pg.innerHTML = `<div class="muted">Téléchargement des photos ${Math.min(i + 15, ids.length)} / ${ids.length}…</div><div class="progress"><div style="width:${Math.round((i / ids.length) * 100)}%"></div></div>`;
+        Object.assign(photos, await api('reclamations.photosExport', { ids: ids.slice(i, i + 15) }));
+      }
+    }
+    pg.innerHTML = loading('Construction du fichier…');
+    await genererExcelReclamations(rows, photos, complet);
+    if (zip) await genererZipPhotos(rows, photos);
+    pg.innerHTML = `<div class="alert ok">Export généré : ${nf(rows.length)} ligne(s)${zip ? ' + archive des photos' : ''}.</div>`;
+  });
+};
+
+function telecharger(blob, nom) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = nom;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+async function genererZipPhotos(rows, photos) {
+  const zip = new JSZip();
+  rows.forEach((r) => {
+    const data = photos[r.suivi.photo_id];
+    if (data && r.kobo.NomPhoto) zip.file(r.kobo.NomPhoto + '.jpg', data.split(',')[1], { base64: true });
+  });
+  telecharger(await zip.generateAsync({ type: 'blob' }), `photos_reclamations_${today()}.zip`);
+}
+
+async function genererExcelReclamations(rows, photos, complet) {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'CMU – Suivi des cartes';
+  const ws = wb.addWorksheet(complet ? 'Réclamations' : 'beneficiaires', { views: [{ state: 'frozen', ySplit: 1 }] });
+  const koboCols = Object.keys(rows[0].kobo);
+  const suivi = complet ? [
+    ['N° réclamation', (r) => r.suivi.numero, 16], ['Formulaire', (r) => LIB.typeRec[r.suivi.type] || r.suivi.type, 22], ['Date réclamation', (r) => fmtDate(r.suivi.date_creation), 12],
+    ['Agent', (r) => r.suivi.agent_nom, 18], ['Résultat', (r) => (LIB.ligne[r.suivi.statut] || [r.suivi.statut])[0], 18],
+    ['N° carte produite', (r) => r.suivi.numero_carte, 14], ['Code immat. produit', (r) => r.suivi.code_immat_produit, 16],
+    ['Statut de la carte', (r) => (LIB.carte[r.suivi.statut_carte] || [''])[0], 16], ['Commentaire TSI', (r) => r.suivi.commentaire_tsi, 22],
+    ['TSI', (r) => r.suivi.tsi_nom, 16], ['Date traitement', (r) => fmtDate(r.suivi.date_traitement), 12], ['Photo', () => '', 12],
+  ] : [];
+  const cols = suivi.concat(koboCols.map((k) => [k, (r) => r.kobo[k], Math.max(10, Math.min(24, k.length + 2))]));
+  if (complet) cols.push(['Lien photo', (r) => r.suivi.photo_url, 14]);
+  ws.columns = cols.map(([h, , w]) => ({ header: h, width: w }));
+  const head = ws.getRow(1);
+  head.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  head.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F6B3C' } };
+  head.alignment = { vertical: 'middle', wrapText: true }; head.height = 30;
+  const photoCol = cols.findIndex((c) => c[0] === 'Photo');
+  const resCol = cols.findIndex((c) => c[0] === 'Résultat');
+  let prev = '';
+  rows.forEach((r) => {
+    const row = ws.addRow(cols.map(([, f]) => f(r) ?? ''));
+    row.alignment = { vertical: 'middle', wrapText: complet };
+    if (!complet) return;
+    if (r.kobo.adherent === 'OUI') { row.font = { bold: true }; row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE7F3EC' } }; }
+    if (r.suivi.numero !== prev) { row.eachCell({ includeEmpty: true }, (c) => { c.border = { top: { style: 'medium', color: { argb: 'FF0F6B3C' } } }; }); prev = r.suivi.numero; }
+    ws.getCell(row.number, resCol + 1).font = { bold: true, color: { argb: r.suivi.statut === 'RETROUVE_PRODUITE' ? 'FF0F6B3C' : r.suivi.statut === 'NON_RETROUVE' ? 'FFC0392B' : 'FF555555' } };
+    if (r.suivi.photo_url) { const c = ws.getCell(row.number, cols.length); c.value = { text: 'Ouvrir', hyperlink: r.suivi.photo_url }; c.font = { color: { argb: 'FF1F5FA8' }, underline: true }; }
+    const data = photos[r.suivi.photo_id];
+    if (data) {
+      row.height = 75;
+      const imgId = wb.addImage({ base64: data.split(',')[1], extension: /^data:image\/png/.test(data) ? 'png' : 'jpeg' });
+      ws.addImage(imgId, { tl: { col: photoCol + 0.1, row: row.number - 1 + 0.05 }, ext: { width: 72, height: 95 }, editAs: 'oneCell' });
+    }
+  });
+  ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: cols.length } };
+  telecharger(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    `${complet ? 'reclamations' : 'import_SEN-CSU'}_${today()}.xlsx`);
+}
+
+/* ---------- Utilisateurs ---------- */
+VIEWS.utilisateurs = async (el) => {
+  let users = await api('utilisateurs.liste');
+  el.innerHTML = `<div class="page-head"><div><h1>Utilisateurs</h1><div class="muted">Pour un agent, le « nom de la feuille Excel » doit être identique au nom de sa feuille dans le fichier de production.</div></div>
+    <button class="btn primary" id="new">+ Nouvel utilisateur</button></div><div class="card" id="tbl"></div>`;
+  const t = dataTable($('#tbl'), {
+    rows: users, searchKeys: ['nom_complet', 'login', 'nom_feuille', 'zone', 'role'],
+    columns: [{ key: 'nom_complet', label: 'Nom' }, { key: 'login', label: 'Identifiant' },
+      { label: 'Rôle', render: (u) => esc(u.role === 'AGENT' ? LIB.typeAgent[u.type_agent] || 'Agent' : LIB.role[u.role]) },
+      { key: 'nom_feuille', label: 'Feuille Excel' }, { key: 'zone', label: 'Zone' }, { key: 'telephone', label: 'Téléphone' },
+      { label: 'Actif', render: (u) => (u.actif === 'OUI' ? '<span class="badge vert">Oui</span>' : '<span class="badge rouge">Non</span>') }],
+    onRowClick: (u) => formUser(u),
+  });
+  $('#new').onclick = () => formUser(null);
+  function formUser(u) {
+    const v = u || { role: 'AGENT', type_agent: 'PROMOTION', actif: 'OUI' };
+    const m = modal({
+      title: u ? 'Modifier ' + u.nom_complet : 'Nouvel utilisateur',
+      body: `<div class="grid g2">
+        <div class="field"><label>Nom complet <span class="req">*</span></label><input type="text" id="u-nom" value="${esc(v.nom_complet)}"></div>
+        <div class="field"><label>Identifiant de connexion <span class="req">*</span></label><input type="text" id="u-login" value="${esc(v.login)}"></div>
+        <div class="field"><label>Rôle</label><select id="u-role">${Object.entries(LIB.role).map(([k, l]) => `<option value="${k}" ${k === v.role ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        <div class="field" data-agent><label>Type d'agent</label><select id="u-type">${Object.entries(LIB.typeAgent).map(([k, l]) => `<option value="${k}" ${k === v.type_agent ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        <div class="field" data-agent><label>Nom de la feuille Excel</label><input type="text" id="u-feuille" value="${esc(v.nom_feuille)}" placeholder="ex. Moussa DIOP"></div>
+        <div class="field"><label>Zone / commune</label><input type="text" id="u-zone" value="${esc(v.zone)}"></div>
+        <div class="field"><label>Téléphone</label><input type="tel" id="u-tel" value="${esc(v.telephone)}"></div>
+        <div class="field"><label>${u ? 'Nouveau mot de passe (laisser vide pour ne pas changer)' : 'Mot de passe provisoire <span class="req">*</span>'}</label><input type="text" id="u-pw" autocomplete="new-password"></div>
+        ${u ? `<div class="field"><label>Compte</label><select id="u-actif"><option value="OUI" ${v.actif === 'OUI' ? 'selected' : ''}>Actif</option><option value="" ${v.actif !== 'OUI' ? 'selected' : ''}>Désactivé</option></select></div>` : ''}
+        </div><div class="alert info small">L'utilisateur devra changer son mot de passe à la première connexion.${u && u.role === 'TSI' ? ' Désactiver un TSI répartit ses réclamations ouvertes entre les autres TSI.' : ''}</div>`,
+      foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="u-ok">Enregistrer</button>',
+    });
+    const toggle = () => $$('[data-agent]', m.el).forEach((x) => { x.style.display = $('#u-role', m.el).value === 'AGENT' ? '' : 'none'; });
+    $('#u-role', m.el).onchange = toggle; toggle();
+    $('#u-ok', m.el).onclick = (e) => run(e.target, async () => {
+      const p = { nom_complet: $('#u-nom', m.el).value.trim(), login: $('#u-login', m.el).value.trim(), role: $('#u-role', m.el).value,
+        type_agent: $('#u-type', m.el).value, nom_feuille: $('#u-feuille', m.el).value.trim(), zone: $('#u-zone', m.el).value.trim(),
+        telephone: $('#u-tel', m.el).value.trim(), mot_de_passe: $('#u-pw', m.el).value };
+      let r;
+      if (u) { p.id = u.id; p.actif = $('#u-actif', m.el).value; if (!p.mot_de_passe) delete p.mot_de_passe; r = await api('utilisateurs.modifier', p); }
+      else r = await api('utilisateurs.creer', p);
+      m.close();
+      toast('Utilisateur enregistré.' + (r.cartes_rattachees ? ` ${r.cartes_rattachees} carte(s) rattachée(s).` : '') + (r.reclamations_reparties ? ` ${r.reclamations_reparties} réclamation(s) réparties.` : ''), 'ok');
+      users = await api('utilisateurs.liste'); t.setRows(users);
+    });
+  }
+};
+
+VIEWS.historique = async (el) => {
+  const rows = await api('historique.liste');
+  el.innerHTML = '<div class="page-head"><h1>Journal d\'activité</h1><span class="muted">300 dernières actions</span></div><div class="card" id="tbl"></div>';
+  dataTable($('#tbl'), { rows, columns: [{ label: 'Date', render: (r) => fmtDate(r.date, 1) }, { key: 'utilisateur_nom', label: 'Utilisateur' },
+    { key: 'action', label: 'Action' }, { key: 'cible', label: 'Cible' }, { key: 'details', label: 'Détails' }] });
+};
+
+/* ===================== Démarrage ===================== */
+function start() {
+  if (!S.token || !S.user) return renderLogin();
+  renderShell();
+  route();
+  chargerNotifs();
+  clearInterval(S.poll);
+  S.poll = setInterval(chargerNotifs, 90000);
+  if (S.user.doit_changer_mdp === 'OUI') changerMotDePasse(true);
+  // rafraîchir le profil (rôle modifié, compte désactivé…)
+  api('auth.moi').then((u) => { S.user = u; localStorage.setItem('cmu_user', JSON.stringify(u)); }).catch(() => {});
+}
+window.addEventListener('hashchange', () => { if (S.user) route(); });
+start();
