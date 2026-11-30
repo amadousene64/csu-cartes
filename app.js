@@ -1,7 +1,8 @@
-/* CMU – Suivi des cartes et réclamations – interface web (JavaScript sans framework) */
+/* SEN-CSU – Suivi des cartes et réclamations – interface web (JavaScript sans framework) */
 'use strict';
 
 const CFG = window.CMU_CONFIG || {};
+const MDP_DEFAUT = CFG.MDP_DEFAUT || 'passer';
 const S = {
   token: localStorage.getItem('cmu_token') || '',
   user: JSON.parse(localStorage.getItem('cmu_user') || 'null'),
@@ -114,6 +115,7 @@ function dataTable(el, opts) {
   const st = { rows: opts.rows || [], q: '', sel: new Set(), limit: 1000 };
   const keys = opts.searchKeys || opts.columns.map((c) => c.key).filter(Boolean);
   el.innerHTML = `<div class="toolbar"><div class="field grow"><input type="search" placeholder="${esc(opts.placeholder || 'Rechercher…')}"></div>
+    ${opts.selectable ? '<label class="show-mobile select-all-m"><input type="checkbox" data-all> Tout cocher</label>' : ''}
     <div class="muted small" data-count></div></div><div class="table-wrap" data-wrap></div><div data-bar></div>`;
   const filtered = () => {
     const q = norm(st.q);
@@ -134,24 +136,27 @@ function dataTable(el, opts) {
     const f = filtered();
     const shown = f.slice(0, st.limit);
     const allSel = f.length > 0 && f.every((r) => st.sel.has(r.id));
+    const m = $('.select-all-m input', el); if (m) m.checked = allSel;
     $('[data-count]', el).textContent = `${nf(f.length)} ligne(s)` + (f.length > st.limit ? ` – ${nf(st.limit)} affichées, affinez la recherche` : '');
     $('[data-wrap]', el).innerHTML = `<table><thead><tr>
       ${opts.selectable ? `<th class="cb"><input type="checkbox" data-all ${allSel ? 'checked' : ''} title="Tout cocher (${f.length})"></th>` : ''}
       ${opts.columns.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
       ${shown.length ? shown.map((r) => `<tr data-id="${esc(r.id)}" class="${st.sel.has(r.id) ? 'selected' : ''} ${opts.onRowClick ? 'clickable' : ''}">
-        ${opts.selectable ? `<td class="cb"><input type="checkbox" data-id="${esc(r.id)}" ${st.sel.has(r.id) ? 'checked' : ''}></td>` : ''}
-        ${opts.columns.map((c) => `<td>${c.render ? c.render(r) : esc(r[c.key] ?? '')}</td>`).join('')}</tr>`).join('')
+        ${opts.selectable ? `<td class="cb"><input type="checkbox" data-id="${esc(r.id)}" ${st.sel.has(r.id) ? 'checked' : ''} aria-label="Sélectionner"></td>` : ''}
+        ${opts.columns.map((c) => `<td data-label="${esc(c.label)}">${c.render ? c.render(r) : esc(r[c.key] ?? '')}</td>`).join('')}</tr>`).join('')
         : `<tr><td colspan="99" class="empty">${esc(opts.emptyText || 'Aucune donnée')}</td></tr>`}
       </tbody></table>`;
     renderBar();
   }
   $('input[type=search]', el).addEventListener('input', (e) => { st.q = e.target.value; render(); });
+  const allM = $('.select-all-m input', el);
+  if (allM) allM.addEventListener('change', () => { const f = filtered(); if (allM.checked) f.forEach((r) => st.sel.add(r.id)); else f.forEach((r) => st.sel.delete(r.id)); render(); });
   $('[data-wrap]', el).addEventListener('click', (e) => {
     const all = e.target.closest('[data-all]');
     if (all) { const f = filtered(); if (all.checked) f.forEach((r) => st.sel.add(r.id)); else f.forEach((r) => st.sel.delete(r.id)); render(); return; }
     const cb = e.target.closest('input[type=checkbox][data-id]');
     if (cb) { if (cb.checked) st.sel.add(cb.dataset.id); else st.sel.delete(cb.dataset.id); cb.closest('tr').classList.toggle('selected', cb.checked); renderBar();
-      const f = filtered(); const a = $('[data-all]', el); if (a) a.checked = f.length > 0 && f.every((r) => st.sel.has(r.id)); return; }
+      const f = filtered(); $$('[data-all]', el).forEach((a) => { a.checked = f.length > 0 && f.every((r) => st.sel.has(r.id)); }); return; }
     if (e.target.closest('button, a, input, select')) return;
     const tr = e.target.closest('tr[data-id]');
     if (tr && opts.onRowClick) opts.onRowClick(st.rows.find((r) => r.id === tr.dataset.id));
@@ -202,11 +207,12 @@ async function detailCarte(id) {
 /* ===================== Authentification ===================== */
 function renderLogin() {
   $('#app').innerHTML = `<div class="login-wrap"><form class="login-card" id="login-form">
-    <div class="logo"><div class="logo-mark">CMU</div><div><b>Suivi des cartes</b><div class="muted small">${esc(CFG.NOM_STRUCTURE || '')}</div></div></div>
+    <div class="logo" style="flex-direction:column;align-items:stretch;text-align:center"><img src="img/logo-sen-csu.png" alt="SEN-CSU – Agence Sénégalaise de la Couverture Sanitaire Universelle" style="max-width:100%;height:auto"><b style="margin-top:6px">Suivi des cartes et réclamations</b></div>
     <div class="field"><label for="lg">Identifiant</label><input type="text" id="lg" autocomplete="username" required></div>
     <div class="field"><label for="pw">Mot de passe</label><input type="password" id="pw" autocomplete="current-password" required></div>
     <div id="login-err"></div>
-    <button class="btn primary" style="width:100%" type="submit">Se connecter</button></form></div>`;
+    <button class="btn primary" style="width:100%" type="submit">Se connecter</button>
+    <p class="muted small" style="text-align:center;margin:14px 0 0">Mot de passe oublié ? Demandez à l'administrateur de le réinitialiser.</p></form></div>`;
   $('#login-form').onsubmit = async (e) => {
     e.preventDefault();
     const btn = $('button[type=submit]', e.target);
@@ -233,7 +239,7 @@ function logout() {
 function changerMotDePasse(force) {
   const m = modal({
     title: force ? 'Choisissez un nouveau mot de passe' : 'Changer mon mot de passe',
-    body: `${force ? '<div class="alert info">Pour votre sécurité, remplacez le mot de passe provisoire.</div>' : ''}
+    body: `${force ? `<div class="alert info">Pour votre sécurité, remplacez le mot de passe provisoire (« ${esc(MDP_DEFAUT)} ») par un mot de passe personnel.</div>` : ''}
       <div class="field"><label>Mot de passe actuel</label><input type="password" id="mp0"></div>
       <div class="field"><label>Nouveau mot de passe (6 caractères min.)</label><input type="password" id="mp1"></div>
       <div class="field"><label>Confirmer</label><input type="password" id="mp2"></div>`,
@@ -242,6 +248,7 @@ function changerMotDePasse(force) {
   });
   $('#mp-ok').onclick = (e) => run(e.target, async () => {
     if ($('#mp1').value !== $('#mp2').value) throw new Error('Les deux mots de passe ne correspondent pas.');
+    if ($('#mp1').value === MDP_DEFAUT) throw new Error('Choisissez un mot de passe différent du mot de passe par défaut.');
     await api('auth.changerMotDePasse', { ancien: $('#mp0').value, nouveau: $('#mp1').value });
     S.user.doit_changer_mdp = ''; localStorage.setItem('cmu_user', JSON.stringify(S.user));
     m.close(); toast('Mot de passe modifié.', 'ok');
@@ -263,7 +270,7 @@ function renderShell() {
   const u = S.user;
   const sousTitre = u.role === 'AGENT' ? (LIB.typeAgent[u.type_agent] || 'Agent') : LIB.role[u.role];
   $('#app').innerHTML = `<div class="layout">
-    <aside class="sidebar" id="sidebar"><div class="brand"><div class="logo-mark">CMU</div><div>Suivi des cartes<div class="small" style="opacity:.7;font-weight:400">${esc(LIB.role[u.role])}</div></div></div>
+    <aside class="sidebar" id="sidebar"><div class="brand"><img src="img/logo-sen-csu-carre.jpg" alt="SEN-CSU" style="width:44px;height:44px;border-radius:10px;flex:none"><div>Suivi des cartes<div class="small" style="opacity:.7;font-weight:400">${esc(LIB.role[u.role])}</div></div></div>
       <nav>${MENUS[u.role].map(([k, l, i]) => `<a href="#/${k}" data-nav="${k}"><span>${i}</span>${esc(l)}</a>`).join('')}</nav></aside>
     <div class="main"><header class="topbar">
       <div class="btn-row"><button class="btn menu-toggle" id="menu-btn" aria-label="Menu">☰</button><b id="page-title"></b></div>
@@ -271,7 +278,7 @@ function renderShell() {
         <button class="btn ghost bell" id="bell" aria-label="Notifications">🔔<span id="bell-count"></span></button>
         <div class="hide-mobile" style="text-align:right"><b>${esc(u.nom_complet)}</b><div class="muted small">${esc(sousTitre)}</div></div>
         <button class="btn sm" id="pw-btn" title="Changer mon mot de passe">🔑</button>
-        <button class="btn sm" id="logout-btn">Déconnexion</button>
+        <button class="btn sm" id="logout-btn" title="Déconnexion" aria-label="Déconnexion">⏻<span class="hide-mobile">&nbsp;Déconnexion</span></button>
       </div></header>
       <div id="notif-panel"></div>
       <main class="content" id="view"></main></div></div>`;
@@ -1103,7 +1110,7 @@ async function genererZipPhotos(rows, photos) {
 
 async function genererExcelReclamations(rows, photos, complet) {
   const wb = new ExcelJS.Workbook();
-  wb.creator = 'CMU – Suivi des cartes';
+  wb.creator = 'SEN-CSU – Suivi des cartes';
   const ws = wb.addWorksheet(complet ? 'Réclamations' : 'beneficiaires', { views: [{ state: 'frozen', ySplit: 1 }] });
   const koboCols = Object.keys(rows[0].kobo);
   const suivi = complet ? [
@@ -1153,10 +1160,20 @@ VIEWS.utilisateurs = async (el) => {
     columns: [{ key: 'nom_complet', label: 'Nom' }, { key: 'login', label: 'Identifiant' },
       { label: 'Rôle', render: (u) => esc(u.role === 'AGENT' ? LIB.typeAgent[u.type_agent] || 'Agent' : LIB.role[u.role]) },
       { key: 'nom_feuille', label: 'Feuille Excel' }, { key: 'zone', label: 'Zone' }, { key: 'telephone', label: 'Téléphone' },
-      { label: 'Actif', render: (u) => (u.actif === 'OUI' ? '<span class="badge vert">Oui</span>' : '<span class="badge rouge">Non</span>') }],
+      { label: 'Actif', render: (u) => (u.actif === 'OUI' ? '<span class="badge vert">Oui</span>' : '<span class="badge rouge">Non</span>') + (u.doit_changer_mdp === 'OUI' ? ' <span class="badge orange" title="Mot de passe provisoire non encore changé">Mdp provisoire</span>' : '') },
+      { label: '', render: (u) => `<button class="btn sm" data-reset="${esc(u.id)}" title="Remettre le mot de passe à « ${esc(MDP_DEFAUT)} »">🔑 Réinitialiser</button>` }],
     onRowClick: (u) => formUser(u),
   });
   $('#new').onclick = () => formUser(null);
+  $('#tbl').addEventListener('click', (e) => { const b = e.target.closest('[data-reset]'); if (b) reinitialiser(users.find((x) => x.id === b.dataset.reset)); });
+  async function reinitialiser(u) {
+    if (!(await confirmer(`Réinitialiser le mot de passe de <b>${esc(u.nom_complet)}</b> (${esc(u.login)}) ? Il deviendra « <b>${esc(MDP_DEFAUT)}</b> » et devra être changé à la prochaine connexion.`, 'Réinitialiser'))) return;
+    try {
+      const r = await api('utilisateurs.reinitialiserMdp', { id: u.id });
+      modal({ title: 'Mot de passe réinitialisé', body: `<div class="alert ok">Communiquez à <b>${esc(u.nom_complet)}</b> : identifiant <b>${esc(r.login)}</b>, mot de passe <b>${esc(r.mot_de_passe)}</b>.</div><p>Il devra choisir un nouveau mot de passe à sa prochaine connexion.</p>`, foot: '<button class="btn primary" data-close>OK</button>' });
+      users = await api('utilisateurs.liste'); t.setRows(users);
+    } catch (e) { toast(e.message, 'err'); }
+  }
   function formUser(u) {
     const v = u || { role: 'AGENT', type_agent: 'PROMOTION', actif: 'OUI' };
     const m = modal({
@@ -1169,19 +1186,21 @@ VIEWS.utilisateurs = async (el) => {
         <div class="field" data-agent><label>Nom de la feuille Excel</label><input type="text" id="u-feuille" value="${esc(v.nom_feuille)}" placeholder="ex. Moussa DIOP"></div>
         <div class="field"><label>Zone / commune</label><input type="text" id="u-zone" value="${esc(v.zone)}"></div>
         <div class="field"><label>Téléphone</label><input type="tel" id="u-tel" value="${esc(v.telephone)}"></div>
-        <div class="field"><label>${u ? 'Nouveau mot de passe (laisser vide pour ne pas changer)' : 'Mot de passe provisoire <span class="req">*</span>'}</label><input type="text" id="u-pw" autocomplete="new-password"></div>
+        ${u ? '' : `<div class="field"><label>Mot de passe provisoire</label><input type="text" id="u-pw" autocomplete="new-password" placeholder="par défaut : ${esc(MDP_DEFAUT)}"></div>`}
         ${u ? `<div class="field"><label>Compte</label><select id="u-actif"><option value="OUI" ${v.actif === 'OUI' ? 'selected' : ''}>Actif</option><option value="" ${v.actif !== 'OUI' ? 'selected' : ''}>Désactivé</option></select></div>` : ''}
-        </div><div class="alert info small">L'utilisateur devra changer son mot de passe à la première connexion.${u && u.role === 'TSI' ? ' Désactiver un TSI répartit ses réclamations ouvertes entre les autres TSI.' : ''}</div>`,
+        </div>${u ? `<div class="card" style="padding:12px;margin:0 0 12px"><div class="btn-row" style="justify-content:space-between"><span>Mot de passe oublié ? Il sera remis à « <b>${esc(MDP_DEFAUT)}</b> ».</span>
+          <button type="button" class="btn danger" id="u-reset">🔑 Réinitialiser le mot de passe</button></div></div>` : ''}<div class="alert info small">L'utilisateur devra changer son mot de passe à la première connexion.${u && u.role === 'TSI' ? ' Désactiver un TSI répartit ses réclamations ouvertes entre les autres TSI.' : ''}</div>`,
       foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="u-ok">Enregistrer</button>',
     });
     const toggle = () => $$('[data-agent]', m.el).forEach((x) => { x.style.display = $('#u-role', m.el).value === 'AGENT' ? '' : 'none'; });
     $('#u-role', m.el).onchange = toggle; toggle();
+    if ($('#u-reset', m.el)) $('#u-reset', m.el).onclick = async () => { m.close(); reinitialiser(u); };
     $('#u-ok', m.el).onclick = (e) => run(e.target, async () => {
       const p = { nom_complet: $('#u-nom', m.el).value.trim(), login: $('#u-login', m.el).value.trim(), role: $('#u-role', m.el).value,
         type_agent: $('#u-type', m.el).value, nom_feuille: $('#u-feuille', m.el).value.trim(), zone: $('#u-zone', m.el).value.trim(),
-        telephone: $('#u-tel', m.el).value.trim(), mot_de_passe: $('#u-pw', m.el).value };
+        telephone: $('#u-tel', m.el).value.trim(), mot_de_passe: u ? '' : $('#u-pw', m.el).value.trim() };
       let r;
-      if (u) { p.id = u.id; p.actif = $('#u-actif', m.el).value; if (!p.mot_de_passe) delete p.mot_de_passe; r = await api('utilisateurs.modifier', p); }
+      if (u) { p.id = u.id; p.actif = $('#u-actif', m.el).value; delete p.mot_de_passe; r = await api('utilisateurs.modifier', p); }
       else r = await api('utilisateurs.creer', p);
       m.close();
       toast('Utilisateur enregistré.' + (r.cartes_rattachees ? ` ${r.cartes_rattachees} carte(s) rattachée(s).` : '') + (r.reclamations_reparties ? ` ${r.reclamations_reparties} réclamation(s) réparties.` : ''), 'ok');
