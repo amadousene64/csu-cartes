@@ -275,23 +275,27 @@ const ICONS = {
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
   menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
   close: '<path d="M18 6 6 18M6 6l12 12"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
+  archive: '<rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/>',
 };
 const ic = (name, size = 22) => `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 
 /* [route, libellé, icône, libellé court (barre du bas sur téléphone)] */
 const MENUS = {
   AGENT: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'], ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'],
-    ['nouvelle-reclamation', 'Nouvelle réclamation', 'edit', 'Réclamer'], ['mes-reclamations', 'Mes réclamations', 'inbox', 'Suivi']],
-  DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution']],
+    ['nouvelle-reclamation', 'Nouvelle réclamation', 'edit', 'Réclamer'], ['mes-reclamations', 'Mes réclamations', 'inbox', 'Suivi'],
+    ['decharges', 'Décharges', 'file', 'Décharges']],
+  DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['decharges', 'Décharges', 'file', 'Décharges']],
   TSI: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['a-traiter', 'Réclamations à traiter', 'clipboard', 'À traiter']],
   ADMIN: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['import', 'Importer une production', 'upload', 'Import'],
     ['lots', 'Historique des imports', 'list', 'Imports'], ['reclamations', 'Réclamations', 'clipboard', 'Réclam.'], ['export', 'Export des réclamations', 'download', 'Export'],
+    ['decharges', 'Décharges', 'file', 'Décharges'], ['archives', 'Archivage', 'archive', 'Archivage'],
     ['utilisateurs', 'Utilisateurs', 'users', 'Utilisateurs'], ['historique', 'Journal d\'activité', 'clock', 'Journal']],
 };
 /* Raccourcis de la barre du bas (téléphone) ; le reste est dans « Menu ». */
 const BARRE_MOBILE = {
   AGENT: ['dashboard', 'mes-cartes', 'nouvelle-reclamation', 'mes-reclamations'],
-  DISTRIBUTION: ['dashboard', 'distribution'],
+  DISTRIBUTION: ['dashboard', 'distribution', 'decharges'],
   TSI: ['dashboard', 'a-traiter'],
   ADMIN: ['dashboard', 'distribution', 'reclamations', 'utilisateurs'],
 };
@@ -470,12 +474,16 @@ VIEWS.dashboard = async (el) => {
 /* ---------- Agent : mes cartes ---------- */
 VIEWS['mes-cartes'] = async (el, param) => {
   let cartes = await api('cartes.liste');
+  const bord = await api('tableau.bord').catch(() => null);
+  const nbArch = bord && bord.cartes ? bord.cartes.archivees || 0 : 0;
   const onglets = [
     ['REMISE_AGENT', 'Reçues – à remettre'], ['PRODUITE', 'Produites – pas encore reçues'], ['REMISE_BENEFICIAIRE', 'Remises aux bénéficiaires'], ['', 'Toutes'],
   ];
   let actif = param === 'TOUTES' ? '' : (['PRODUITE', 'REMISE_AGENT', 'REMISE_BENEFICIAIRE'].includes(param) ? param : 'REMISE_AGENT');
   el.innerHTML = `<div class="page-head"><div><h1>Mes cartes</h1><div class="muted">Cochez les cartes que vous avez remises aux bénéficiaires.</div></div>
-    <button class="btn" id="exp">Exporter en Excel</button></div><div class="tabs" id="tabs"></div><div id="tbl"></div>`;
+    <button class="btn" id="exp">Exporter en Excel</button></div>
+    ${nbArch ? `<div class="alert info small">${nf(nbArch)} carte(s) plus ancienne(s), déjà remise(s) aux bénéficiaires, ont été archivée(s). Elles figurent dans <a href="#/decharges">Décharges</a>.</div>` : ''}
+    <div class="tabs" id="tabs"></div><div id="tbl"></div>`;
   const cols = [
     { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
     { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
@@ -1198,6 +1206,170 @@ async function genererExcelReclamations(rows, photos, complet) {
   telecharger(new Blob([await wb.xlsx.writeBuffer()], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
     `${complet ? 'reclamations' : 'import_SEN-CSU'}_${today()}.xlsx`);
 }
+
+/* ---------- Décharges (PDF / Excel) ---------- */
+let LOGO_DATA = null;
+async function logoData() {
+  if (LOGO_DATA) return LOGO_DATA;
+  try {
+    const b = await (await fetch('img/logo-sen-csu.png')).blob();
+    LOGO_DATA = await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
+  } catch (e) { LOGO_DATA = ''; }
+  return LOGO_DATA;
+}
+const jourFr = (iso) => (iso ? fmtDate(iso) : '');
+const premierDuMois = () => today().slice(0, 8) + '01';
+
+VIEWS.decharges = async (el) => {
+  const estAgent = S.user.role === 'AGENT';
+  const agents = estAgent ? [] : await api('decharges.agents');
+  el.innerHTML = `<div class="page-head"><div><h1>Décharges</h1>
+    <div class="muted">Listes signables des cartes remises, en PDF ou Excel. Les cartes archivées sont incluses.</div></div></div>
+    <div class="card"><div class="grid g4">
+      ${estAgent ? '<input type="hidden" id="d-type" value="BENEFICIAIRE">' : `<div class="field"><label>Type de décharge</label><select id="d-type">
+        <option value="BENEFICIAIRE">Remises aux bénéficiaires</option><option value="AGENT">Remises aux agents</option></select></div>
+      <div class="field"><label>Agent</label><select id="d-agent"><option value="">Tous les agents</option>${agents.map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}${a.actif !== 'OUI' ? ' (inactif)' : ''}</option>`).join('')}</select></div>`}
+      <div class="field"><label>Du</label><input type="date" id="d-du" value="${premierDuMois()}" max="${today()}"></div>
+      <div class="field"><label>Au</label><input type="date" id="d-au" value="${today()}" max="${today()}"></div></div>
+      <button class="btn primary" id="d-go">Afficher</button></div>
+    <div id="d-res"></div>`;
+  $('#d-go').onclick = (e) => run(e.target, async () => {
+    const p = { type: $('#d-type').value, agent_id: $('#d-agent') ? $('#d-agent').value : '', du: $('#d-du').value, au: $('#d-au').value };
+    if (p.du && p.au && p.du > p.au) throw new Error('La date de début est après la date de fin.');
+    const d = await api('decharges.liste', p);
+    const L = d.lignes;
+    const res = $('#d-res');
+    if (!L.length) { res.innerHTML = '<div class="alert warn">Aucune carte remise sur cette période.</div>'; return; }
+    const parAgent = {};
+    L.forEach((c) => { const k = c.agent_nom || '—'; parAgent[k] = parAgent[k] || { n: 0, a: 0 }; parAgent[k].n++; if (c.archivee === 'OUI') parAgent[k].a++; });
+    const benef = d.type === 'BENEFICIAIRE';
+    res.innerHTML = `<div class="card"><div class="page-head" style="margin-bottom:8px"><div><h2 style="margin:0">${nf(L.length)} carte(s) ${benef ? 'remise(s) aux bénéficiaires' : 'remise(s) aux agents'}</h2>
+      <div class="muted small">Du ${jourFr(p.du) || '…'} au ${jourFr(p.au) || '…'} · ${Object.keys(parAgent).length} agent(s) · dont ${nf(L.filter((c) => c.archivee === 'OUI').length)} archivée(s)</div></div>
+      <div class="btn-row"><button class="btn primary" id="d-pdf">${ic('download', 18)}<span>Télécharger le PDF</span></button><button class="btn" id="d-xls">Excel</button></div></div>
+      <div id="d-tbl"></div></div>`;
+    dataTable($('#d-tbl'), {
+      rows: L.map((c, i) => Object.assign({ id: String(i) }, c)), placeholder: 'Rechercher un nom, un n° de carte, un code…',
+      searchKeys: ['numero_carte', 'code_immatriculation', 'nom_complet', 'agent_nom'],
+      columns: [{ key: 'agent_nom', label: 'Agent' }, { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' },
+        { key: 'nom_complet', label: 'Bénéficiaire' },
+        { label: benef ? 'Remise au bénéficiaire' : 'Remise à l\'agent', render: (c) => jourFr(benef ? c.date_remise_benef : c.date_remise_agent) },
+        { label: 'Archivée', render: (c) => (c.archivee === 'OUI' ? '<span class="badge">Archivée</span>' : '') }],
+    });
+    $('#d-pdf').onclick = (ev) => run(ev.target, () => genererDechargePdf(d, p));
+    $('#d-xls').onclick = () => exporterXlsx(`decharge_${benef ? 'beneficiaires' : 'agents'}_${p.du}_${p.au}.xlsx`, L.map((c) => ({
+      Agent: c.agent_nom, 'N° carte': c.numero_carte, 'Code immatriculation': c.code_immatriculation, Bénéficiaire: c.nom_complet, Sexe: c.sexe,
+      'Date de naissance': c.date_naissance, Qualité: c.qualite, Commune: c.commune, Téléphone: c.telephone,
+      'Remise à l\'agent le': jourFr(c.date_remise_agent), 'Remis à l\'agent par': c.remis_agent_par,
+      'Remise au bénéficiaire le': jourFr(c.date_remise_benef), Observation: c.observation, Archivée: c.archivee === 'OUI' ? 'Oui' : '' })), 'Décharge');
+  });
+};
+
+async function genererDechargePdf(d, p) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight();
+  const logo = await logoData();
+  const benef = d.type === 'BENEFICIAIRE';
+  const titre = benef ? 'DÉCHARGE DE REMISE DE CARTES AUX BÉNÉFICIAIRES' : 'DÉCHARGE DE REMISE DE CARTES AUX AGENTS';
+  const periode = `Période du ${jourFr(p.du) || '…'} au ${jourFr(p.au) || '…'}`;
+  // regroupement : par agent, puis (remise aux agents) par jour de remise
+  const groupes = [];
+  d.lignes.forEach((c) => {
+    const cle = benef ? c.agent_nom : `${c.agent_nom}|${String(c.date_remise_agent).slice(0, 10)}`;
+    let g = groupes[groupes.length - 1];
+    if (!g || g.cle !== cle) { g = { cle, agent: c.agent_nom || '—', jour: c.date_remise_agent, par: c.remis_agent_par, lignes: [] }; groupes.push(g); }
+    g.lignes.push(c);
+  });
+  const entete = () => {
+    if (logo) doc.addImage(logo, 'PNG', 12, 8, 52, 17);
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(15, 107, 60);
+    doc.text(titre, W - 12, 14, { align: 'right', maxWidth: 120 });
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(80);
+    doc.text(periode, W - 12, 24, { align: 'right' });
+    doc.setDrawColor(15, 107, 60); doc.setLineWidth(0.6); doc.line(12, 29, W - 12, 29);
+    doc.setTextColor(0);
+  };
+  groupes.forEach((g, gi) => {
+    if (gi > 0) doc.addPage();
+    entete();
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
+    doc.text(`Agent : ${g.agent}`, 12, 37);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    doc.text(benef ? `${g.lignes.length} carte(s) remise(s) aux bénéficiaires` : `Remise du ${jourFr(g.jour)} – ${g.lignes.length} carte(s)${g.par ? ' – remises par ' + g.par : ''}`, 12, 42);
+    const head = benef ? [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', 'Téléphone', 'Remise le', 'Émargement']]
+      : [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', 'Date naiss.', 'Qualité', 'Commune']];
+    const body = g.lignes.map((c, i) => (benef ? [i + 1, c.numero_carte, c.code_immatriculation, c.nom_complet, c.telephone, jourFr(c.date_remise_benef), '']
+      : [i + 1, c.numero_carte, c.code_immatriculation, c.nom_complet, c.date_naissance, c.qualite, c.commune]));
+    doc.autoTable({
+      head, body, startY: 46, margin: { left: 12, right: 12, top: 34 }, theme: 'grid',
+      styles: { fontSize: 8.5, cellPadding: benef ? 2.6 : 1.8, valign: 'middle' },
+      headStyles: { fillColor: [15, 107, 60], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [244, 248, 245] },
+      columnStyles: benef ? { 0: { cellWidth: 9 }, 6: { cellWidth: 34 } } : { 0: { cellWidth: 9 } },
+      didDrawPage: () => entete(), // en-tête répété sur chaque page du tableau
+    });
+    let y = doc.lastAutoTable.finalY + 8;
+    if (y > H - 50) { doc.addPage(); entete(); y = 40; }
+    doc.setFontSize(9);
+    doc.text(`Total : ${g.lignes.length} carte(s).`, 12, y);
+    y += 8;
+    const boite = (x, w, t1, t2) => {
+      doc.setDrawColor(150); doc.setLineWidth(0.3); doc.rect(x, y, w, 30);
+      doc.setFont('helvetica', 'bold'); doc.text(t1, x + 3, y + 5);
+      doc.setFont('helvetica', 'normal'); doc.text(t2, x + 3, y + 10, { maxWidth: w - 6 });
+      doc.text('Date et signature :', x + 3, y + 26);
+    };
+    const bw = (W - 24 - 6) / 2;
+    if (benef) {
+      boite(12, bw, 'L\'agent', `${g.agent} certifie avoir remis ces cartes aux bénéficiaires.`);
+      boite(12 + bw + 6, bw, 'Visa SEN-CSU', 'Agent de distribution / administrateur');
+    } else {
+      boite(12, bw, 'Remis par (distribution)', g.par || '');
+      boite(12 + bw + 6, bw, 'Reçu par (agent)', `${g.agent} reconnaît avoir reçu ${g.lignes.length} carte(s).`);
+    }
+  });
+  const n = doc.getNumberOfPages();
+  for (let i = 1; i <= n; i++) {
+    doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120);
+    doc.text(`SEN-CSU – ${benef ? 'Décharge bénéficiaires' : 'Décharge agents'} – générée le ${fmtDate(new Date().toISOString(), 1)} par ${S.user.nom_complet}`, 12, H - 8);
+    doc.text(`Page ${i} / ${n}`, W - 12, H - 8, { align: 'right' });
+  }
+  doc.save(`decharge_${benef ? 'beneficiaires' : 'agents'}_${p.du || 'debut'}_${p.au || today()}.pdf`);
+}
+
+/* ---------- Archivage (administrateur) ---------- */
+VIEWS.archives = async (el) => {
+  el.innerHTML = `<div class="page-head"><div><h1>Archivage</h1>
+    <div class="muted">Déplace les cartes <b>remises aux bénéficiaires</b> vers un classeur d'archive séparé pour libérer de l'espace. Elles restent comptées dans les tableaux de bord, cherchables par code d'immatriculation et incluses dans les décharges.</div></div></div>
+    <div class="stats" id="a-stats"></div>
+    <div class="card"><h2>Archiver</h2><div class="toolbar">
+      <div class="field"><label>Cartes remises aux bénéficiaires jusqu'au</label><input type="date" id="a-avant" value="${today()}" max="${today()}"></div>
+      <div class="field grow"><label>&nbsp;</label><div id="a-elig" class="muted"></div></div></div>
+      <button class="btn primary" id="a-go" disabled>Archiver</button><div id="a-res" style="margin-top:12px"></div></div>
+    <div class="card"><h2>Classeurs d'archive</h2><div id="a-cls"></div></div>`;
+  const charger = async () => {
+    const e = await api('archives.etat', { avant: $('#a-avant').value });
+    $('#a-stats').innerHTML = stat(e.cartes_actives, 'Cartes dans la base active', 'bleu') + stat(e.total_archivees, 'Cartes archivées', 'vert') + stat(e.eligibles, 'Archivables à cette date', 'orange');
+    $('#a-elig').innerHTML = `<b>${nf(e.eligibles)}</b> carte(s) remise(s) aux bénéficiaires jusqu'au ${jourFr(e.avant)} peuvent être archivées.`;
+    $('#a-go').disabled = !e.eligibles;
+    $('#a-go').textContent = e.eligibles ? `Archiver ${nf(e.eligibles)} carte(s)` : 'Rien à archiver';
+    $('#a-go').dataset.n = e.eligibles;
+    $('#a-cls').innerHTML = e.classeurs.length ? `<div class="table-wrap"><table><thead><tr><th>Année</th><th>Cartes</th><th>Lien</th></tr></thead><tbody>
+      ${e.classeurs.map((c) => `<tr><td data-label="Année">${esc(c.annee)}</td><td data-label="Cartes">${nf(c.nb)}</td><td data-label="Lien"><a href="${esc(c.url)}" target="_blank" rel="noopener">Ouvrir dans Google Sheets</a></td></tr>`).join('')}</tbody></table></div>`
+      : '<div class="muted">Aucun archivage pour le moment. Le premier archivage crée automatiquement le classeur « SEN-CSU – Archives cartes ».</div>';
+  };
+  $('#a-avant').onchange = () => charger().catch((e) => toast(e.message, 'err'));
+  $('#a-go').onclick = async (ev) => {
+    const n = $('#a-go').dataset.n;
+    if (!(await confirmer(`Archiver <b>${nf(n)}</b> carte(s) remise(s) aux bénéficiaires jusqu'au <b>${jourFr($('#a-avant').value)}</b> ?<br><br>Elles quitteront la base active (listes de distribution et « Mes cartes ») mais resteront dans les décharges, les compteurs et la recherche par code.`, 'Archiver'))) return;
+    run(ev.target, async () => {
+      const r = await api('archives.archiver', { avant: $('#a-avant').value });
+      $('#a-res').innerHTML = `<div class="alert ok"><b>${nf(r.archivees)}</b> carte(s) archivée(s). ${nf(r.restantes || 0)} carte(s) restent dans la base active.</div>`;
+      await charger();
+    });
+  };
+  await charger();
+};
 
 /* ---------- Utilisateurs ---------- */
 VIEWS.utilisateurs = async (el) => {
