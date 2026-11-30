@@ -1,0 +1,10 @@
+{
+  "name": "SEN-CSU – Suivi des cartes et réclamations",
+  "short_name": "SEN-CSU Cartes",
+  "start_url": "./#/dashboard",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0a4a29",
+  "lang": "fr",
+  "icons": [{ "src": "img/logo-sen-csu-carre.jpg", "sizes": "200x200", "type": "image/jpeg" }]
+}
