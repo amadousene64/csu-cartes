@@ -240,7 +240,7 @@ function changerMotDePasse(force) {
   const m = modal({
     title: force ? 'Choisissez un nouveau mot de passe' : 'Changer mon mot de passe',
     body: `${force ? `<div class="alert info">Pour votre sécurité, remplacez le mot de passe provisoire (« ${esc(MDP_DEFAUT)} ») par un mot de passe personnel.</div>` : ''}
-      <div class="field"><label>Mot de passe actuel</label><input type="password" id="mp0"></div>
+      <div class="field"><label>${force ? 'Mot de passe provisoire' : 'Mot de passe actuel'}</label><input type="password" id="mp0" autocomplete="current-password"></div>
       <div class="field"><label>Nouveau mot de passe (6 caractères min.)</label><input type="password" id="mp1"></div>
       <div class="field"><label>Confirmer</label><input type="password" id="mp2"></div>`,
     foot: `${force ? '' : '<button class="btn" data-close>Annuler</button>'}<button class="btn primary" id="mp-ok">Enregistrer</button>`,
@@ -249,43 +249,86 @@ function changerMotDePasse(force) {
   $('#mp-ok').onclick = (e) => run(e.target, async () => {
     if ($('#mp1').value !== $('#mp2').value) throw new Error('Les deux mots de passe ne correspondent pas.');
     if ($('#mp1').value === MDP_DEFAUT) throw new Error('Choisissez un mot de passe différent du mot de passe par défaut.');
-    await api('auth.changerMotDePasse', { ancien: $('#mp0').value, nouveau: $('#mp1').value });
-    S.user.doit_changer_mdp = ''; localStorage.setItem('cmu_user', JSON.stringify(S.user));
+    const r = await api('auth.changerMotDePasse', { ancien: $('#mp0').value, nouveau: $('#mp1').value });
+    S.token = r.token; S.user = r.user;
+    localStorage.setItem('cmu_token', r.token); localStorage.setItem('cmu_user', JSON.stringify(r.user));
     m.close(); toast('Mot de passe modifié.', 'ok');
   });
 }
 
 /* ===================== Coquille de l'application ===================== */
+/* Icônes (traits, taille réglable) */
+const ICONS = {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
+  card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/>',
+  box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  upload: '<path d="M12 15V3m-5 5 5-5 5 5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  clipboard: '<rect x="5" y="4" width="14" height="18" rx="2"/><path d="M9 2h6v4H9zM9 12h6M9 16h4"/>',
+  download: '<path d="M12 3v12m-5-5 5 5 5-5"/><path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  users: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 3.5a4 4 0 0 1 0 9M22 21a7 7 0 0 0-4-6.3"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  menu: '<path d="M3 6h18M3 12h18M3 18h18"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>',
+};
+const ic = (name, size = 22) => `<svg class="ic" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+/* [route, libellé, icône, libellé court (barre du bas sur téléphone)] */
 const MENUS = {
-  AGENT: [['dashboard', 'Tableau de bord', '🏠'], ['mes-cartes', 'Mes cartes', '🪪'], ['inconnues', 'Cartes « Inconnu »', '🔎'],
-    ['nouvelle-reclamation', 'Nouvelle réclamation', '✍️'], ['mes-reclamations', 'Mes réclamations', '📨']],
-  DISTRIBUTION: [['dashboard', 'Tableau de bord', '🏠'], ['distribution', 'Distribution des cartes', '📦'], ['import', 'Importer une production', '📥'], ['lots', 'Historique des imports', '🗂️']],
-  TSI: [['dashboard', 'Tableau de bord', '🏠'], ['a-traiter', 'Réclamations à traiter', '🧾']],
-  ADMIN: [['dashboard', 'Tableau de bord', '🏠'], ['distribution', 'Distribution des cartes', '📦'], ['import', 'Importer une production', '📥'],
-    ['lots', 'Historique des imports', '🗂️'], ['reclamations', 'Réclamations', '🧾'], ['export', 'Export des réclamations', '📤'],
-    ['utilisateurs', 'Utilisateurs', '👥'], ['historique', 'Journal d\'activité', '🕘']],
+  AGENT: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'], ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'],
+    ['nouvelle-reclamation', 'Nouvelle réclamation', 'edit', 'Réclamer'], ['mes-reclamations', 'Mes réclamations', 'inbox', 'Suivi']],
+  DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution']],
+  TSI: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['a-traiter', 'Réclamations à traiter', 'clipboard', 'À traiter']],
+  ADMIN: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['import', 'Importer une production', 'upload', 'Import'],
+    ['lots', 'Historique des imports', 'list', 'Imports'], ['reclamations', 'Réclamations', 'clipboard', 'Réclam.'], ['export', 'Export des réclamations', 'download', 'Export'],
+    ['utilisateurs', 'Utilisateurs', 'users', 'Utilisateurs'], ['historique', 'Journal d\'activité', 'clock', 'Journal']],
+};
+/* Raccourcis de la barre du bas (téléphone) ; le reste est dans « Menu ». */
+const BARRE_MOBILE = {
+  AGENT: ['dashboard', 'mes-cartes', 'nouvelle-reclamation', 'mes-reclamations'],
+  DISTRIBUTION: ['dashboard', 'distribution'],
+  TSI: ['dashboard', 'a-traiter'],
+  ADMIN: ['dashboard', 'distribution', 'reclamations', 'utilisateurs'],
 };
 
 function renderShell() {
   const u = S.user;
   const sousTitre = u.role === 'AGENT' ? (LIB.typeAgent[u.type_agent] || 'Agent') : LIB.role[u.role];
+  const menu = MENUS[u.role];
   $('#app').innerHTML = `<div class="layout">
-    <aside class="sidebar" id="sidebar"><div class="brand"><img src="img/logo-sen-csu-carre.jpg" alt="SEN-CSU" style="width:44px;height:44px;border-radius:10px;flex:none"><div>Suivi des cartes<div class="small" style="opacity:.7;font-weight:400">${esc(LIB.role[u.role])}</div></div></div>
-      <nav>${MENUS[u.role].map(([k, l, i]) => `<a href="#/${k}" data-nav="${k}"><span>${i}</span>${esc(l)}</a>`).join('')}</nav></aside>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><img src="img/logo-sen-csu-carre.jpg" alt="SEN-CSU" class="brand-logo"><div>Suivi des cartes<div class="small" style="opacity:.75;font-weight:400">SEN-CSU</div></div>
+        <button class="btn ghost drawer-close only-narrow" id="drawer-close" aria-label="Fermer le menu">${ic('close', 26)}</button></div>
+      <div class="who"><b>${esc(u.nom_complet)}</b><div class="small">${esc(sousTitre)}</div></div>
+      <nav>${menu.map(([k, l, i]) => `<a href="#/${k}" data-nav="${k}">${ic(i)}<span>${esc(l)}</span></a>`).join('')}</nav>
+      <button class="btn logout-side" id="logout-side">${ic('logout')}<span>Se déconnecter</span></button>
+    </aside>
+    <div class="drawer-bg" id="drawer-bg"></div>
     <div class="main"><header class="topbar">
-      <div class="btn-row"><button class="btn menu-toggle" id="menu-btn" aria-label="Menu">☰</button><b id="page-title"></b></div>
+      <div class="titlebar"><img src="img/logo-sen-csu-carre.jpg" alt="" class="top-logo only-narrow"><b id="page-title"></b></div>
       <div class="user">
-        <button class="btn ghost bell" id="bell" aria-label="Notifications">🔔<span id="bell-count"></span></button>
+        <button class="btn ghost bell" id="bell" aria-label="Notifications">${ic('bell', 24)}<span id="bell-count"></span></button>
         <div class="hide-mobile" style="text-align:right"><b>${esc(u.nom_complet)}</b><div class="muted small">${esc(sousTitre)}</div></div>
-        <button class="btn sm" id="pw-btn" title="Changer mon mot de passe">🔑</button>
-        <button class="btn sm" id="logout-btn" title="Déconnexion" aria-label="Déconnexion">⏻<span class="hide-mobile">&nbsp;Déconnexion</span></button>
+        <button class="btn hide-mobile" id="logout-btn">${ic('logout', 18)}<span>Déconnexion</span></button>
       </div></header>
       <div id="notif-panel"></div>
-      <main class="content" id="view"></main></div></div>`;
-  $('#menu-btn').onclick = () => $('#sidebar').classList.toggle('open');
-  $('#sidebar').onclick = (e) => { if (e.target.closest('a')) $('#sidebar').classList.remove('open'); };
+      <main class="content" id="view"></main></div>
+    <nav class="bottomnav" aria-label="Navigation">
+      ${BARRE_MOBILE[u.role].map((k) => { const m = menu.find((x) => x[0] === k); return `<a href="#/${k}" data-nav="${k}">${ic(m[2], 26)}<span>${esc(m[3])}</span></a>`; }).join('')}
+      <button id="more-btn" aria-label="Menu">${ic('menu', 26)}<span>Menu</span></button>
+    </nav></div>`;
+  const ouvrir = (o) => { $('#sidebar').classList.toggle('open', o); $('#drawer-bg').classList.toggle('open', o); };
+  $('#more-btn').onclick = () => ouvrir(true);
+  $('#drawer-close').onclick = () => ouvrir(false);
+  $('#drawer-bg').onclick = () => ouvrir(false);
+  $('#sidebar').addEventListener('click', (e) => { if (e.target.closest('a')) ouvrir(false); });
   $('#logout-btn').onclick = logout;
-  $('#pw-btn').onclick = () => changerMotDePasse(false);
+  $('#logout-side').onclick = logout;
   $('#bell').onclick = toggleNotifs;
 }
 
@@ -349,11 +392,12 @@ VIEWS.dashboard = async (el) => {
   const u = S.user;
   let html = `<div class="page-head"><div><h1>Bonjour ${esc(u.nom_complet)}</h1><div class="muted">Situation au ${fmtDate(new Date().toISOString(), 1)}</div></div></div>`;
   if (d.role === 'AGENT') {
-    html += `<h2>Mes cartes</h2><div class="stats">
-      ${stat(d.cartes.total, 'Cartes produites pour moi', '', '#/mes-cartes')}
-      ${stat(d.cartes.PRODUITE, 'Pas encore reçues de la distribution', 'orange', '#/mes-cartes')}
-      ${stat(d.cartes.REMISE_AGENT, 'Reçues, à remettre aux bénéficiaires', 'bleu', '#/mes-cartes')}
-      ${stat(d.cartes.REMISE_BENEFICIAIRE, 'Remises aux bénéficiaires', 'vert', '#/mes-cartes')}
+    html += `<a class="btn primary big-action" href="#/nouvelle-reclamation">${ic('edit', 22)}<span>Nouvelle réclamation</span></a>
+      <h2>Mes cartes</h2><div class="stats">
+      ${stat(d.cartes.total, 'Cartes produites pour moi', '', '#/mes-cartes/TOUTES')}
+      ${stat(d.cartes.PRODUITE, 'Pas encore reçues de la distribution', 'orange', '#/mes-cartes/PRODUITE')}
+      ${stat(d.cartes.REMISE_AGENT, 'Reçues, à remettre aux bénéficiaires', 'bleu', '#/mes-cartes/REMISE_AGENT')}
+      ${stat(d.cartes.REMISE_BENEFICIAIRE, 'Remises aux bénéficiaires', 'vert', '#/mes-cartes/REMISE_BENEFICIAIRE')}
       ${stat(d.inconnues_disponibles, 'Cartes « Inconnu » à identifier', 'jaune', '#/inconnues')}</div>
       <h2>Mes réclamations</h2><div class="stats">
       ${stat(d.reclamations.total, 'Envoyées', '', '#/mes-reclamations')}
@@ -371,6 +415,11 @@ VIEWS.dashboard = async (el) => {
       ${stat(d.reclamations.retrouves, 'Retrouvées et produites', 'vert')}
       ${stat(d.reclamations.non_retrouves, 'Non retrouvées', 'rouge')}</div>`;
   } else {
+    if (!d.cartes.total) {
+      html += d.role === 'ADMIN'
+        ? `<div class="alert info">Aucune carte pour le moment. Commencez par <a href="#/import"><b>importer un fichier de production</b></a>.</div>`
+        : '<div class="alert info">Aucune carte pour le moment. Les fichiers de production sont importés par l\'administrateur : les cartes apparaîtront ici ensuite.</div>';
+    }
     html += `<h2>Cartes</h2><div class="stats">
       ${stat(d.cartes.total, 'Cartes produites (total)', '', '#/distribution')}
       ${stat(d.cartes.PRODUITE, 'À remettre aux agents', 'orange', '#/distribution')}
@@ -388,12 +437,12 @@ VIEWS.dashboard = async (el) => {
         ${stat(d.reclamations.retrouves, 'Personnes retrouvées et produites', 'vert')}
         ${stat(d.reclamations.non_retrouves, 'Personnes non retrouvées', 'rouge', '#/export')}</div>`;
     }
-    html += `<div class="card"><div class="page-head" style="margin-bottom:8px"><h2 style="margin:0">Situation par agent</h2>
+    if (d.par_agent.length) html += `<div class="card"><div class="page-head" style="margin-bottom:8px"><h2 style="margin:0">Situation par agent</h2>
       <button class="btn sm" id="exp-agents">Exporter en Excel</button></div><div id="tab-agents"></div></div>`;
     if (d.par_tsi) html += `<div class="card"><h2>Charge des TSI</h2><div id="tab-tsi"></div></div>`;
   }
   el.innerHTML = html;
-  if (d.par_agent) {
+  if (d.par_agent && d.par_agent.length) {
     dataTable($('#tab-agents'), {
       rows: d.par_agent, placeholder: 'Rechercher un agent…', searchKeys: ['nom', 'zone'],
       columns: [
@@ -419,12 +468,12 @@ VIEWS.dashboard = async (el) => {
 };
 
 /* ---------- Agent : mes cartes ---------- */
-VIEWS['mes-cartes'] = async (el) => {
+VIEWS['mes-cartes'] = async (el, param) => {
   let cartes = await api('cartes.liste');
   const onglets = [
     ['REMISE_AGENT', 'Reçues – à remettre'], ['PRODUITE', 'Produites – pas encore reçues'], ['REMISE_BENEFICIAIRE', 'Remises aux bénéficiaires'], ['', 'Toutes'],
   ];
-  let actif = 'REMISE_AGENT';
+  let actif = param === 'TOUTES' ? '' : (['PRODUITE', 'REMISE_AGENT', 'REMISE_BENEFICIAIRE'].includes(param) ? param : 'REMISE_AGENT');
   el.innerHTML = `<div class="page-head"><div><h1>Mes cartes</h1><div class="muted">Cochez les cartes que vous avez remises aux bénéficiaires.</div></div>
     <button class="btn" id="exp">Exporter en Excel</button></div><div class="tabs" id="tabs"></div><div id="tbl"></div>`;
   const cols = [
