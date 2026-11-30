@@ -306,3 +306,9 @@ dl.kv dd { margin: 0; font-weight: 500; }
   .notif-panel { top: 64px; }
   .notif-item { padding: 14px; }
 }
+
+/* Correctif iPhone : la barre du navigateur masquait le bas du menu */
+@media (max-width: 860px) {
+  .sidebar { height: 100vh; height: 100dvh; bottom: auto; overflow-y: auto; }
+  .logout-side { margin-top: 16px; }
+}
