@@ -128,7 +128,7 @@ function dataTable(el, opts) {
     if (!opts.selectable || !st.sel.size) { bar.innerHTML = ''; return; }
     bar.innerHTML = `<div class="selection-bar"><div><b>${nf(st.sel.size)}</b> sélectionnée(s)
       <button class="btn sm ghost" style="color:#fff" data-clear>Désélectionner</button></div>
-      <div class="btn-row">${(opts.actions || []).map((a, i) => `<button class="btn ${a.cls || ''}" data-act="${i}">${esc(a.label)}</button>`).join('')}</div></div>`;
+      <div class="btn-row">${(opts.actions || []).map((a, i) => (!a.visible || a.visible(selectedRows()) ? `<button class="btn ${a.cls || ''}" data-act="${i}">${esc(a.label)}</button>` : '')).join('')}</div></div>`;
     $('[data-clear]', bar).onclick = () => { st.sel.clear(); render(); };
     $$('[data-act]', bar).forEach((b) => { b.onclick = () => opts.actions[+b.dataset.act].onClick(selectedRows(), b); });
   }
@@ -165,6 +165,7 @@ function dataTable(el, opts) {
   return {
     setRows(rows) { st.rows = rows; const ids = new Set(rows.map((r) => r.id)); st.sel.forEach((id) => { if (!ids.has(id)) st.sel.delete(id); }); render(); },
     clear() { st.sel.clear(); render(); },
+    setQuery(q) { st.q = q; $('input[type=search]', el).value = q; render(); },
     filtered,
   };
 }
@@ -486,8 +487,8 @@ VIEWS['mes-cartes'] = async (el, param) => {
     <div class="tabs" id="tabs"></div><div id="tbl"></div>`;
   const cols = [
     { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
-    { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
-    { label: 'Reçue le', render: (r) => fmtDate(r.date_remise_agent) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) },
+    { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert" title="Retirée par le bénéficiaire au Service Régional">Remise directe SR</span>' : '') + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
+    { label: 'Reçue le', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) },
   ];
   const filtre = () => cartes.filter((c) => !actif || c.statut === actif);
   const renderTabs = () => {
@@ -546,13 +547,14 @@ VIEWS.inconnues = async (el) => {
 /* ---------- Distribution ---------- */
 VIEWS.distribution = async (el, param) => {
   const f = await api('cartes.filtres');
-  let source = param || (f.agents[0] ? 'agent:' + f.agents[0].id : 'inconnues');
+  let source = param || (f.agents[0] ? 'agent:' + f.agents[0].id : 'tout');
   let statut = 'PRODUITE';
   const opt = (v, l) => `<option value="${esc(v)}" ${v === source ? 'selected' : ''}>${esc(l)}</option>`;
-  el.innerHTML = `<div class="page-head"><div><h1>Distribution des cartes</h1><div class="muted">Choisissez un agent, cochez tout ou une partie des cartes puis remettez-les.</div></div>
+  el.innerHTML = `<div class="page-head"><div><h1>Distribution des cartes</h1><div class="muted">Choisissez un agent, cochez tout ou une partie des cartes puis remettez-les. Un bénéficiaire se présente au Service Régional ? Choisissez « Toutes les cartes », recherchez-le puis faites une <b>remise directe</b>.</div></div>
     <button class="btn" id="exp">Exporter la liste</button></div>
     <div class="card"><div class="toolbar">
       <div class="field grow"><label>Agent / feuille</label><select id="src">
+        ${opt('tout', '🔎 Toutes les cartes (rechercher un bénéficiaire)')}
         <optgroup label="Agents">${f.agents.map((a) => opt('agent:' + a.id, `${a.nom} — ${a.PRODUITE || 0} à remettre${a.actif !== 'OUI' ? ' (inactif)' : ''}`)).join('')}</optgroup>
         ${f.feuilles_non_rattachees.length ? `<optgroup label="Feuilles sans agent correspondant">${f.feuilles_non_rattachees.map((x) => opt('feuille:' + x.nom, `${x.nom} (${x.total})`)).join('')}</optgroup>` : ''}
         <optgroup label="Inconnu">${opt('inconnues', `Inconnu – non identifiées (${f.inconnues_libres})`)}</optgroup></select></div>
@@ -563,29 +565,34 @@ VIEWS.distribution = async (el, param) => {
   const cols = [
     { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' },
     { label: 'Origine', render: (r) => (r.inconnu === 'OUI' ? `<span class="badge jaune">Inconnu</span>${r.attribue_par ? ` <span class="small muted">${r.attribue_par.startsWith('Réclamation') ? esc(r.attribue_par) : 'identifiée par ' + esc(r.attribue_par)}</span>` : ''}` : esc(r.agent_feuille)) },
-    { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) }, { label: 'Remise agent', render: (r) => fmtDate(r.date_remise_agent) },
+    { label: 'Agent', render: (r) => esc(r.agent_nom || '—') },
+    { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert">Remise directe</span>' : '') },
+    { label: 'Remise agent', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) },
   ];
   const table = dataTable($('#tbl'), {
     rows: [], columns: cols, selectable: true, onRowClick: (r) => detailCarte(r.id),
-    placeholder: 'Rechercher n° carte, code d\'immatriculation, nom…', searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'attribue_par'],
+    placeholder: 'Rechercher n° carte, code d\'immatriculation, nom…', searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'attribue_par', 'agent_nom', 'telephone', 'date_naissance'],
     actions: [
-      { label: 'Remettre à l\'agent', cls: 'primary', onClick: (rows, b) => remettre(rows, b) },
-      { label: 'Annuler la remise', onClick: (rows, b) => annuler(rows, b) },
-      { label: 'Retirer l\'identification « Inconnu »', cls: 'danger', onClick: (rows, b) => desattribuer(rows, b) },
+      { label: 'Remettre à l\'agent', cls: 'primary', visible: (rows) => rows.some((r) => r.statut === 'PRODUITE' && (r.agent_id || source.startsWith('feuille:'))), onClick: (rows, b) => remettre(rows, b) },
+      { label: 'Remise directe au bénéficiaire', cls: 'primary', visible: (rows) => rows.some((r) => r.statut === 'PRODUITE'), onClick: (rows, b) => remiseDirecte(rows, b) },
+      { label: 'Annuler la remise', visible: (rows) => rows.some((r) => r.statut === 'REMISE_AGENT' || r.remise_directe === 'OUI'), onClick: (rows, b) => annuler(rows, b) },
+      { label: 'Retirer l\'identification « Inconnu »', cls: 'danger', visible: (rows) => rows.some((r) => r.inconnu === 'OUI' && r.agent_id && r.statut === 'PRODUITE'), onClick: (rows, b) => desattribuer(rows, b) },
     ],
   });
   async function charger() {
     const p = { statut };
     if (source.startsWith('agent:')) p.agent_id = source.slice(6);
     else if (source.startsWith('feuille:')) p.feuille = source.slice(8);
+    else if (source === 'tout') p.tout = true;
     else p.inconnues_libres = true;
     if (!$('#info')) return; // l'utilisateur a quitté la page
     $('#info').innerHTML = source.startsWith('feuille:') ? '<div class="alert warn">Aucun agent ne correspond à cette feuille. Indiquez ce nom dans le champ « Nom de la feuille Excel » de l\'agent (menu Utilisateurs), ou choisissez l\'agent au moment de la remise.</div>'
-      : source === 'inconnues' ? '<div class="alert info">Ces cartes attendent qu\'un agent les identifie depuis son espace « Cartes Inconnu ». Une fois identifiées, elles apparaissent dans la liste de l\'agent.</div>' : '';
+      : source === 'inconnues' ? '<div class="alert info">Ces cartes attendent qu\'un agent les identifie depuis son espace « Cartes Inconnu ». Si le bénéficiaire se présente lui-même au Service Régional, faites une remise directe.</div>'
+      : source === 'tout' ? '<div class="alert info">Tapez le nom, le n° de carte, le code d\'immatriculation ou le téléphone du bénéficiaire dans la recherche, cochez sa carte puis « Remise directe au bénéficiaire ».</div>' : '';
     const rows = await api('cartes.liste', p);
     if ($('#tbl')) { table.setRows(rows); table.clear(); }
   }
-  $('#src').onchange = (e) => { source = e.target.value; charger(); };
+  $('#src').onchange = (e) => { source = e.target.value; table.setQuery(''); charger(); };
   $('#st').onchange = (e) => { statut = e.target.value; charger(); };
   $('#exp').onclick = () => exporterXlsx('distribution.xlsx', table.filtered().map(carteExportRow), 'Distribution');
 
@@ -610,9 +617,31 @@ VIEWS.distribution = async (el, param) => {
       charger();
     });
   }
+  function remiseDirecte(rows, btn) {
+    const ok = rows.filter((r) => r.statut === 'PRODUITE');
+    if (!ok.length) return toast('Seules les cartes « produites » (pas encore remises) peuvent être remises directement.', 'err');
+    const autres = rows.length - ok.length;
+    const m = modal({
+      title: ok.length === 1 ? 'Remise directe au bénéficiaire' : `Remise directe de ${ok.length} cartes`,
+      body: `<div class="alert info small">La carte est remise au bénéficiaire au Service Régional : la remise à l'agent et la remise au bénéficiaire sont enregistrées en une fois à votre nom${ok.some((r) => r.agent_id) ? ', et l\'agent qui a enrôlé le bénéficiaire est prévenu' : ''}.</div>
+        ${autres ? `<div class="alert warn small">${autres} carte(s) ignorée(s) : déjà chez l'agent ou déjà remise(s).</div>` : ''}
+        <div class="table-wrap" style="max-height:220px;margin-bottom:12px"><table><thead><tr><th>N° carte</th><th>Bénéficiaire</th><th>Agent</th></tr></thead><tbody>
+        ${ok.slice(0, 50).map((r) => `<tr><td data-label="N° carte">${esc(r.numero_carte || r.code_immatriculation)}</td><td data-label="Bénéficiaire">${esc(r.nom_complet)}</td><td data-label="Agent">${esc(r.agent_nom || (r.inconnu === 'OUI' ? 'Inconnu' : '—'))}</td></tr>`).join('')}
+        </tbody></table></div>
+        <div class="grid g2"><div class="field"><label>Date de remise</label><input type="date" id="rd-date" value="${today()}" max="${today()}"></div>
+        <div class="field"><label>Observation (facultatif)</label><input type="text" id="rd-obs" placeholder="ex. CNI n° …, retrait par un parent…"></div></div>`,
+      foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="rd-ok">Confirmer la remise</button>',
+    });
+    $('#rd-ok', m.el).onclick = (e) => run(e.target, async () => {
+      const r = await api('cartes.remiseDirecte', { ids: ok.map((x) => x.id), date: $('#rd-date', m.el).value, observation: $('#rd-obs', m.el).value });
+      m.close();
+      toast(`${r.remises} carte(s) remise(s) directement au bénéficiaire.` + (r.refus.length ? ` ${r.refus.length} refusée(s).` : ''), r.refus.length ? '' : 'ok');
+      charger();
+    });
+  }
   async function annuler(rows, btn) {
-    const ok = rows.filter((r) => r.statut === 'REMISE_AGENT');
-    if (!ok.length) return toast('Seules les cartes « remises à l\'agent » peuvent être annulées.', 'err');
+    const ok = rows.filter((r) => r.statut === 'REMISE_AGENT' || r.remise_directe === 'OUI');
+    if (!ok.length) return toast('Seules les cartes « remises à l\'agent » ou remises directement peuvent être annulées.', 'err');
     if (!(await confirmer(`Annuler la remise de <b>${ok.length}</b> carte(s) ? Elles redeviennent « produites ».`))) return;
     run(btn, async () => { const r = await api('cartes.annulerRemiseAgent', { ids: ok.map((x) => x.id) }); toast(`${r.annulees} remise(s) annulée(s).`, 'ok'); charger(); });
   }
@@ -1228,7 +1257,7 @@ VIEWS.decharges = async (el) => {
     <div class="card"><div class="grid g4">
       ${estAgent ? '<input type="hidden" id="d-type" value="BENEFICIAIRE">' : `<div class="field"><label>Type de décharge</label><select id="d-type">
         <option value="BENEFICIAIRE">Remises aux bénéficiaires</option><option value="AGENT">Remises aux agents</option></select></div>
-      <div class="field"><label>Agent</label><select id="d-agent"><option value="">Tous les agents</option>${agents.map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}${a.actif !== 'OUI' ? ' (inactif)' : ''}</option>`).join('')}</select></div>`}
+      <div class="field"><label>Agent</label><select id="d-agent"><option value="">Tous les agents</option><option value="__DIRECT__">Remises directes (Service Régional)</option>${agents.map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}${a.actif !== 'OUI' ? ' (inactif)' : ''}</option>`).join('')}</select></div>`}
       <div class="field"><label>Du</label><input type="date" id="d-du" value="${premierDuMois()}" max="${today()}"></div>
       <div class="field"><label>Au</label><input type="date" id="d-au" value="${today()}" max="${today()}"></div></div>
       <button class="btn primary" id="d-go">Afficher</button></div>
@@ -1241,7 +1270,7 @@ VIEWS.decharges = async (el) => {
     const res = $('#d-res');
     if (!L.length) { res.innerHTML = '<div class="alert warn">Aucune carte remise sur cette période.</div>'; return; }
     const parAgent = {};
-    L.forEach((c) => { const k = c.agent_nom || '—'; parAgent[k] = parAgent[k] || { n: 0, a: 0 }; parAgent[k].n++; if (c.archivee === 'OUI') parAgent[k].a++; });
+    L.forEach((c) => { const k = c.remise_directe === 'OUI' ? 'Remise directe' : (c.agent_nom || '—'); parAgent[k] = parAgent[k] || { n: 0, a: 0 }; parAgent[k].n++; if (c.archivee === 'OUI') parAgent[k].a++; });
     const benef = d.type === 'BENEFICIAIRE';
     res.innerHTML = `<div class="card"><div class="page-head" style="margin-bottom:8px"><div><h2 style="margin:0">${nf(L.length)} carte(s) ${benef ? 'remise(s) aux bénéficiaires' : 'remise(s) aux agents'}</h2>
       <div class="muted small">Du ${jourFr(p.du) || '…'} au ${jourFr(p.au) || '…'} · ${Object.keys(parAgent).length} agent(s) · dont ${nf(L.filter((c) => c.archivee === 'OUI').length)} archivée(s)</div></div>
@@ -1250,14 +1279,14 @@ VIEWS.decharges = async (el) => {
     dataTable($('#d-tbl'), {
       rows: L.map((c, i) => Object.assign({ id: String(i) }, c)), placeholder: 'Rechercher un nom, un n° de carte, un code…',
       searchKeys: ['numero_carte', 'code_immatriculation', 'nom_complet', 'agent_nom'],
-      columns: [{ key: 'agent_nom', label: 'Agent' }, { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' },
+      columns: [{ label: 'Agent', render: (c) => (c.remise_directe === 'OUI' ? `<span class="badge vert">Remise directe</span> <span class="small">${esc(c.remis_benef_par)}</span>` : esc(c.agent_nom)) }, { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' },
         { key: 'nom_complet', label: 'Bénéficiaire' },
         { label: benef ? 'Remise au bénéficiaire' : 'Remise à l\'agent', render: (c) => jourFr(benef ? c.date_remise_benef : c.date_remise_agent) },
         { label: 'Archivée', render: (c) => (c.archivee === 'OUI' ? '<span class="badge">Archivée</span>' : '') }],
     });
     $('#d-pdf').onclick = (ev) => run(ev.target, () => genererDechargePdf(d, p));
     $('#d-xls').onclick = () => exporterXlsx(`decharge_${benef ? 'beneficiaires' : 'agents'}_${p.du}_${p.au}.xlsx`, L.map((c) => ({
-      Agent: c.agent_nom, 'N° carte': c.numero_carte, 'Code immatriculation': c.code_immatriculation, Bénéficiaire: c.nom_complet, Sexe: c.sexe,
+      Agent: c.agent_nom, 'Remise directe (Service Régional)': c.remise_directe === 'OUI' ? 'Oui' : '', 'N° carte': c.numero_carte, 'Code immatriculation': c.code_immatriculation, Bénéficiaire: c.nom_complet, Sexe: c.sexe,
       'Date de naissance': c.date_naissance, Qualité: c.qualite, Commune: c.commune, Téléphone: c.telephone,
       'Remise à l\'agent le': jourFr(c.date_remise_agent), 'Remis à l\'agent par': c.remis_agent_par,
       'Remise au bénéficiaire le': jourFr(c.date_remise_benef), Observation: c.observation, Archivée: c.archivee === 'OUI' ? 'Oui' : '' })), 'Décharge');
@@ -1275,9 +1304,10 @@ async function genererDechargePdf(d, p) {
   // regroupement : par agent, puis (remise aux agents) par jour de remise
   const groupes = [];
   d.lignes.forEach((c) => {
-    const cle = benef ? c.agent_nom : `${c.agent_nom}|${String(c.date_remise_agent).slice(0, 10)}`;
-    let g = groupes[groupes.length - 1];
-    if (!g || g.cle !== cle) { g = { cle, agent: c.agent_nom || '—', jour: c.date_remise_agent, par: c.remis_agent_par, lignes: [] }; groupes.push(g); }
+    const direct = benef && c.remise_directe === 'OUI';
+    const cle = direct ? `DIRECT|${c.remis_benef_par}` : benef ? c.agent_nom : `${c.agent_nom}|${String(c.date_remise_agent).slice(0, 10)}`;
+    let g = groupes.find((x) => x.cle === cle);
+    if (!g) { g = { cle, direct, agent: c.agent_nom || '—', jour: c.date_remise_agent, par: direct ? c.remis_benef_par : c.remis_agent_par, lignes: [] }; groupes.push(g); }
     g.lignes.push(c);
   });
   const entete = () => {
@@ -1293,12 +1323,12 @@ async function genererDechargePdf(d, p) {
     if (gi > 0) doc.addPage();
     entete();
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
-    doc.text(`Agent : ${g.agent}`, 12, 37);
+    doc.text(g.direct ? `Remises directes au Service Régional – ${g.par}` : `Agent : ${g.agent}`, 12, 37);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    doc.text(benef ? `${g.lignes.length} carte(s) remise(s) aux bénéficiaires` : `Remise du ${jourFr(g.jour)} – ${g.lignes.length} carte(s)${g.par ? ' – remises par ' + g.par : ''}`, 12, 42);
-    const head = benef ? [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', 'Téléphone', 'Remise le', 'Émargement']]
+    doc.text(g.direct ? `${g.lignes.length} carte(s) retirée(s) par les bénéficiaires au Service Régional` : benef ? `${g.lignes.length} carte(s) remise(s) aux bénéficiaires` : `Remise du ${jourFr(g.jour)} – ${g.lignes.length} carte(s)${g.par ? ' – remises par ' + g.par : ''}`, 12, 42);
+    const head = benef ? [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', g.direct ? 'Agent (enrôlement)' : 'Téléphone', 'Remise le', 'Émargement']]
       : [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', 'Date naiss.', 'Qualité', 'Commune']];
-    const body = g.lignes.map((c, i) => (benef ? [i + 1, c.numero_carte, c.code_immatriculation, c.nom_complet, c.telephone, jourFr(c.date_remise_benef), '']
+    const body = g.lignes.map((c, i) => (benef ? [i + 1, c.numero_carte, c.code_immatriculation, c.nom_complet, g.direct ? (c.agent_nom || 'Inconnu') : c.telephone, jourFr(c.date_remise_benef), '']
       : [i + 1, c.numero_carte, c.code_immatriculation, c.nom_complet, c.date_naissance, c.qualite, c.commune]));
     doc.autoTable({
       head, body, startY: 46, margin: { left: 12, right: 12, top: 34 }, theme: 'grid',
@@ -1320,7 +1350,10 @@ async function genererDechargePdf(d, p) {
       doc.text('Date et signature :', x + 3, y + 26);
     };
     const bw = (W - 24 - 6) / 2;
-    if (benef) {
+    if (g.direct) {
+      boite(12, bw, 'Remis par (Service Régional)', `${g.par} certifie avoir remis ces cartes aux bénéficiaires.`);
+      boite(12 + bw + 6, bw, 'Visa SEN-CSU', 'Responsable du Service Régional');
+    } else if (benef) {
       boite(12, bw, 'L\'agent', `${g.agent} certifie avoir remis ces cartes aux bénéficiaires.`);
       boite(12 + bw + 6, bw, 'Visa SEN-CSU', 'Agent de distribution / administrateur');
     } else {
