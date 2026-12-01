@@ -312,3 +312,10 @@ dl.kv dd { margin: 0; font-weight: 500; }
   .sidebar { height: 100vh; height: 100dvh; bottom: auto; overflow-y: auto; }
   .logout-side { margin-top: 16px; }
 }
+
+/* Barre de sélection : boutons bien visibles sur le fond vert */
+.selection-bar .btn { border: 1px solid rgba(255,255,255,.4); background: rgba(255,255,255,.12); color: #fff; }
+.selection-bar .btn:hover { background: rgba(255,255,255,.22); }
+.selection-bar .btn.primary { background: #fff; color: var(--vert-fonce); border-color: #fff; font-weight: 700; }
+.selection-bar .btn.primary:hover { background: var(--vert-clair); }
+.selection-bar .btn.danger { color: #ffd9d4; border-color: rgba(255,217,212,.5); }
