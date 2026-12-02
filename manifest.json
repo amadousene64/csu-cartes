@@ -1,10 +1,17 @@
 {
+  "id": "/",
   "name": "SEN-CSU – Suivi des cartes et réclamations",
   "short_name": "SEN-CSU Cartes",
-  "start_url": "./#/dashboard",
+  "description": "Suivi des cartes produites, de leur distribution et des réclamations – Agence Sénégalaise de la Couverture Sanitaire Universelle",
+  "start_url": "/#/dashboard",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#0a4a29",
   "lang": "fr",
-  "icons": [{ "src": "img/logo-sen-csu-carre.jpg", "sizes": "200x200", "type": "image/jpeg" }]
+  "icons": [
+    { "src": "img/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "img/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "img/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
 }
