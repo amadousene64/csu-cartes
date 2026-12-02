@@ -335,3 +335,17 @@ ol.steps { padding-left: 20px; margin: 0; } ol.steps li { margin-bottom: 10px; l
   #toast-root { top: calc(68px + env(safe-area-inset-top)); bottom: auto !important; }
 }
 
+.cb-off { color: var(--gris-300); font-weight: 700; cursor: help; }
+/* Import d'utilisateurs */
+.modal.xl { max-width: 1240px; }
+.iu-table { max-height: 52vh; }
+.iu-table input[type=text], .iu-table input[type=tel], .iu-table select { padding: 6px 8px; }
+.iu-table td[data-label="Nom complet"] input { min-width: 190px; }
+.iu-table td[data-label="Rôle"] select { min-width: 175px; }
+.iu-table td[data-label="Téléphone"] input { min-width: 120px; }
+.iu-table td[data-label="Zone"] input, .iu-table td[data-label="Identifiant"] input { min-width: 130px; }
+.iu-table td[data-label="Feuille Excel"] input { min-width: 170px; }
+@media (max-width: 700px) {
+  .iu-table td { align-items: center; }
+  .iu-table td input, .iu-table td select { min-width: 0 !important; max-width: 62%; }
+}
