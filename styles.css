@@ -334,3 +334,4 @@ ol.steps { padding-left: 20px; margin: 0; } ol.steps li { margin-bottom: 10px; l
   /* messages en haut de l'écran : ils ne cachent plus les boutons du bas */
   #toast-root { top: calc(68px + env(safe-area-inset-top)); bottom: auto !important; }
 }
+
