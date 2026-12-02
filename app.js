@@ -115,6 +115,7 @@ const badge = (map, k) => { const v = map[k]; return v ? `<span class="badge ${v
  */
 function dataTable(el, opts) {
   const st = { rows: opts.rows || [], q: '', sel: new Set(), limit: 1000 };
+  const cochable = (r) => !opts.cochable || opts.cochable(r);
   const keys = opts.searchKeys || opts.columns.map((c) => c.key).filter(Boolean);
   el.innerHTML = `<div class="toolbar"><div class="field grow"><input type="search" placeholder="${esc(opts.placeholder || 'Rechercher…')}"></div>
     ${opts.selectable ? '<label class="show-mobile select-all-m"><input type="checkbox" data-all> Tout cocher</label>' : ''}
@@ -138,14 +139,16 @@ function dataTable(el, opts) {
     const f = filtered();
     const shown = f.slice(0, st.limit);
     const colonnes = opts.columns.filter((c) => !c.optionnel || st.rows.some((r) => String(r[c.key] || '').trim()));
-    const allSel = f.length > 0 && f.every((r) => st.sel.has(r.id));
+    const fc = f.filter(cochable);
+    const allSel = fc.length > 0 && fc.every((r) => st.sel.has(r.id));
     const m = $('.select-all-m input', el); if (m) m.checked = allSel;
+    const mLab = $('.select-all-m', el); if (mLab) mLab.style.visibility = fc.length ? '' : 'hidden';
     $('[data-count]', el).textContent = `${nf(f.length)} ligne(s)` + (f.length > st.limit ? ` – ${nf(st.limit)} affichées, affinez la recherche` : '');
     $('[data-wrap]', el).innerHTML = `<table><thead><tr>
       ${opts.selectable ? `<th class="cb"><input type="checkbox" data-all ${allSel ? 'checked' : ''} title="Tout cocher (${f.length})"></th>` : ''}
       ${colonnes.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
       ${shown.length ? shown.map((r) => `<tr data-id="${esc(r.id)}" class="${st.sel.has(r.id) ? 'selected' : ''} ${opts.onRowClick ? 'clickable' : ''}">
-        ${opts.selectable ? `<td class="cb"><input type="checkbox" data-id="${esc(r.id)}" ${st.sel.has(r.id) ? 'checked' : ''} aria-label="Sélectionner"></td>` : ''}
+        ${opts.selectable ? `<td class="cb">${cochable(r) ? `<input type="checkbox" data-id="${esc(r.id)}" ${st.sel.has(r.id) ? 'checked' : ''} aria-label="Sélectionner">` : `<span class="cb-off" title="${esc(opts.raisonNonCochable || 'Action impossible')}">–</span>`}</td>` : ''}
         ${colonnes.map((c) => `<td data-label="${esc(c.label)}">${c.render ? c.render(r) : esc(r[c.key] ?? '')}</td>`).join('')}</tr>`).join('')
         : `<tr><td colspan="99" class="empty">${esc(opts.emptyText || 'Aucune donnée')}</td></tr>`}
       </tbody></table>`;
@@ -153,13 +156,13 @@ function dataTable(el, opts) {
   }
   $('input[type=search]', el).addEventListener('input', (e) => { st.q = e.target.value; render(); });
   const allM = $('.select-all-m input', el);
-  if (allM) allM.addEventListener('change', () => { const f = filtered(); if (allM.checked) f.forEach((r) => st.sel.add(r.id)); else f.forEach((r) => st.sel.delete(r.id)); render(); });
+  if (allM) allM.addEventListener('change', () => { const f = filtered().filter(cochable); if (allM.checked) f.forEach((r) => st.sel.add(r.id)); else f.forEach((r) => st.sel.delete(r.id)); render(); });
   $('[data-wrap]', el).addEventListener('click', (e) => {
     const all = e.target.closest('[data-all]');
-    if (all) { const f = filtered(); if (all.checked) f.forEach((r) => st.sel.add(r.id)); else f.forEach((r) => st.sel.delete(r.id)); render(); return; }
+    if (all) { const f = filtered().filter(cochable); if (all.checked) f.forEach((r) => st.sel.add(r.id)); else f.forEach((r) => st.sel.delete(r.id)); render(); return; }
     const cb = e.target.closest('input[type=checkbox][data-id]');
     if (cb) { if (cb.checked) st.sel.add(cb.dataset.id); else st.sel.delete(cb.dataset.id); cb.closest('tr').classList.toggle('selected', cb.checked); renderBar();
-      const f = filtered(); $$('[data-all]', el).forEach((a) => { a.checked = f.length > 0 && f.every((r) => st.sel.has(r.id)); }); return; }
+      const f = filtered().filter(cochable); $$('[data-all]', el).forEach((a) => { a.checked = f.length > 0 && f.every((r) => st.sel.has(r.id)); }); return; }
     if (e.target.closest('button, a, input, select')) return;
     const tr = e.target.closest('tr[data-id]');
     if (tr && opts.onRowClick) opts.onRowClick(st.rows.find((r) => r.id === tr.dataset.id));
@@ -507,7 +510,7 @@ VIEWS['mes-cartes'] = async (el, param) => {
   el.innerHTML = `<div class="page-head"><div><h1>Mes cartes</h1><div class="muted">Cochez les cartes que vous avez remises aux bénéficiaires.</div></div>
     <button class="btn" id="exp">Exporter en Excel</button></div>
     ${nbArch ? `<div class="alert info small">${nf(nbArch)} carte(s) plus ancienne(s), déjà remise(s) aux bénéficiaires, ont été archivée(s). Elles figurent dans <a href="#/decharges">Décharges</a>.</div>` : ''}
-    <div class="tabs" id="tabs"></div><div id="tbl"></div>`;
+    <div class="tabs" id="tabs"></div><div id="hint"></div><div id="tbl"></div>`;
   const cols = [
     { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
     { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert" title="Retirée par le bénéficiaire au Service Régional">Remise directe SR</span>' : '') + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
@@ -516,12 +519,16 @@ VIEWS['mes-cartes'] = async (el, param) => {
   const filtre = () => cartes.filter((c) => !actif || c.statut === actif);
   const renderTabs = () => {
     $('#tabs').innerHTML = onglets.map(([k, l]) => `<button class="${k === actif ? 'active' : ''}" data-k="${k}">${esc(l)} (${nf(cartes.filter((c) => !k || c.statut === k).length)})</button>`).join('');
+    $('#hint').innerHTML = actif === 'PRODUITE' && cartes.some((c) => c.statut === 'PRODUITE')
+      ? '<div class="alert info small">Ces cartes ne vous ont pas encore été remises par l\'agent de distribution : vous pourrez les remettre aux bénéficiaires dès que vous les aurez reçues.</div>' : '';
     $$('#tabs button').forEach((b) => { b.onclick = () => { actif = b.dataset.k; renderTabs(); table.setRows(filtre()); table.clear(); }; });
   };
   const table = dataTable($('#tbl'), {
     rows: [], columns: cols, selectable: true, placeholder: 'Rechercher par n° de carte, code d\'immatriculation, nom, commune…',
     searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'telephone'], onRowClick: (r) => detailCarte(r.id),
     emptyText: 'Aucune carte dans cette catégorie.',
+    cochable: (r) => r.statut === 'REMISE_AGENT',
+    raisonNonCochable: 'Seules les cartes reçues de la distribution peuvent être remises aux bénéficiaires',
     actions: [{ label: 'Remettre aux bénéficiaires', cls: 'primary', onClick: (rows) => remettreBenef(rows) }],
   });
   renderTabs(); table.setRows(filtre());
@@ -1542,11 +1549,134 @@ VIEWS.archives = async (el) => {
   await charger();
 };
 
+/* ---------- Import d'utilisateurs (administrateur) ---------- */
+const ROLES_IMPORT = ['Agent de promotion', 'Agent de bureau', 'TSI', 'Distribution', 'Administrateur'];
+function roleTexte(t) {
+  const n = norm(t);
+  if (!n) return '';
+  if (n.startsWith('tsi') || n.includes('technicien')) return 'TSI';
+  if (n.includes('distrib')) return 'Distribution';
+  if (n.startsWith('admin')) return 'Administrateur';
+  if (n.includes('bureau')) return 'Agent de bureau';
+  if (n.includes('promo') || n.startsWith('agent')) return 'Agent de promotion';
+  return '';
+}
+function telechargerModeleUtilisateurs() {
+  const wb = XLSX.utils.book_new();
+  const ws = XLSX.utils.aoa_to_sheet([
+    ['Nom complet', 'Rôle', 'Téléphone', 'Zone', 'Nom de la feuille Excel', 'Identifiant'],
+    ['Moussa DIOP', 'Agent de promotion', '771234567', 'Pout', 'MOUSSA DIOP', ''],
+    ['Awa NDIAYE', 'Agent de bureau', '781234567', 'Thiès Nord', '', ''],
+    ['Fatou SECK', 'TSI', '761234567', '', '', ''],
+    ['Oumy TRAORE', 'Distribution', '', 'Service Régional', '', 'oumy.traore'],
+  ]);
+  ws['!cols'] = [{ wch: 24 }, { wch: 20 }, { wch: 13 }, { wch: 18 }, { wch: 26 }, { wch: 16 }];
+  XLSX.utils.book_append_sheet(wb, ws, 'Utilisateurs');
+  const aide = XLSX.utils.aoa_to_sheet([['Rôles possibles'], ...ROLES_IMPORT.map((r) => [r]), [''],
+    ['Identifiant : facultatif (sinon prénom.nom).'], ['Mot de passe : « ' + MDP_DEFAUT + ' » pour tous, à changer à la première connexion.'],
+    ['Nom de la feuille Excel : nom de la feuille de l\'agent dans le fichier de production (facultatif si identique au nom complet).']]);
+  aide['!cols'] = [{ wch: 90 }];
+  XLSX.utils.book_append_sheet(wb, aide, 'Aide');
+  XLSX.writeFile(wb, 'modele_utilisateurs_SEN-CSU.xlsx');
+}
+function lireFichierUtilisateurs(wb) {
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
+  const col = (r, ...noms) => { const k = Object.keys(r).find((x) => noms.includes(norm(x))); return k ? String(r[k]).trim() : ''; };
+  return rows.map((r) => {
+    let nom = col(r, 'nom complet', 'prenom et nom', 'nom et prenom', 'prenom nom', 'agent', 'utilisateur');
+    if (!nom) nom = [col(r, 'prenom', 'prenoms'), col(r, 'nom')].filter(Boolean).join(' ');
+    return { nom_complet: nom, role: roleTexte(col(r, 'role', 'profil', 'fonction', 'poste')) || col(r, 'role', 'profil', 'fonction', 'poste'),
+      telephone: col(r, 'telephone', 'tel', 'contact', 'portable'), zone: col(r, 'zone', 'commune', 'localite', 'secteur'),
+      nom_feuille: col(r, 'nom de la feuille excel', 'nom de la feuille', 'feuille', 'nom feuille'), login: col(r, 'identifiant', 'login') };
+  }).filter((l) => l.nom_complet || l.role);
+}
+
+function importerUtilisateurs(apresImport) {
+  let lignes = [];
+  const m = modal({
+    title: 'Importer des utilisateurs', wide: true, onMount: (mm) => $('.modal', mm.el).classList.add('xl'),
+    body: `<div class="grid g2">
+        <div class="card" style="margin:0"><h3>1. Depuis un fichier Excel</h3><p class="muted small">Une ligne par personne : nom complet, rôle, téléphone, zone, nom de la feuille Excel (agents).</p>
+          <div class="btn-row"><button class="btn" id="iu-modele">${ic('download', 18)}<span>Télécharger le modèle</span></button>
+          <label class="btn primary">${ic('upload', 18)}<span>Choisir le fichier</span><input type="file" id="iu-file" accept=".xlsx,.xls,.csv" hidden></label></div></div>
+        <div class="card" style="margin:0"><h3>2. Depuis les cartes importées</h3><p class="muted small">Agents trouvés dans le fichier de production (colonnes « Saisie par ») dont les feuilles n'ont pas encore de compte.</p>
+          <button class="btn" id="iu-sug">Proposer ces agents</button></div></div>
+      <div id="iu-prev" style="margin-top:14px"></div>`,
+    foot: '<button class="btn" data-close>Fermer</button><button class="btn primary" id="iu-go" disabled>Créer les comptes</button>',
+  });
+  const prev = $('#iu-prev', m.el), go = $('#iu-go', m.el);
+  const valide = (l) => {
+    if (!l.nom_complet) return 'Nom manquant';
+    if (!ROLES_IMPORT.includes(l.role)) return 'Rôle à choisir';
+    const t = String(l.telephone || '').replace(/\D/g, '');
+    if (t && t.slice(-9).length !== 9) return 'Téléphone invalide';
+    return '';
+  };
+  const afficher = () => {
+    const ok = lignes.filter((l) => l.garder && !valide(l)).length;
+    prev.innerHTML = lignes.length ? `<h3>${lignes.length} personne(s) – ${ok} prête(s) à créer</h3>
+      <div class="alert info small">Mot de passe de tous les comptes : <b>${esc(MDP_DEFAUT)}</b>, à changer à la première connexion. Corrigez directement dans le tableau si besoin.</div>
+      <div class="table-wrap iu-table"><table><thead><tr><th class="cb"></th><th>Nom complet</th><th>Rôle</th><th>Téléphone</th><th>Zone</th><th>Feuille Excel</th><th>Identifiant</th><th>État</th></tr></thead><tbody>
+      ${lignes.map((l, i) => { const e = valide(l); return `<tr data-i="${i}" class="${l.garder && !e ? 'selected' : ''}">
+        <td class="cb"><input type="checkbox" data-f="garder" ${l.garder ? 'checked' : ''} aria-label="Créer"></td>
+        <td data-label="Nom complet"><input type="text" data-f="nom_complet" value="${esc(l.nom_complet)}"></td>
+        <td data-label="Rôle"><select data-f="role">${opts(ROLES_IMPORT, l.role, '— choisir —')}</select></td>
+        <td data-label="Téléphone"><input type="tel" data-f="telephone" value="${esc(l.telephone)}" style="min-width:110px"></td>
+        <td data-label="Zone"><input type="text" data-f="zone" value="${esc(l.zone)}"></td>
+        <td data-label="Feuille Excel"><input type="text" data-f="nom_feuille" value="${esc(l.nom_feuille)}" ${l.role.startsWith('Agent') ? '' : 'disabled'}></td>
+        <td data-label="Identifiant"><input type="text" data-f="login" value="${esc(l.login)}" placeholder="automatique"></td>
+        <td data-label="État">${e ? `<span class="badge rouge">${esc(e)}</span>` : l.cartes ? `<span class="badge vert">${nf(l.cartes)} carte(s)</span>` : '<span class="badge vert">OK</span>'}</td></tr>`; }).join('')}
+      </tbody></table></div>` : '';
+    go.disabled = !ok; go.textContent = ok ? `Créer ${ok} compte(s)` : 'Créer les comptes';
+  };
+  prev.addEventListener('change', (e) => {
+    const tr = e.target.closest('tr[data-i]'); if (!tr) return;
+    const l = lignes[+tr.dataset.i]; const f = e.target.dataset.f;
+    l[f] = e.target.type === 'checkbox' ? e.target.checked : e.target.value.trim();
+    if (f === 'role' && !l.role.startsWith('Agent')) l.nom_feuille = '';
+    afficher();
+  });
+  $('#iu-modele', m.el).onclick = telechargerModeleUtilisateurs;
+  $('#iu-file', m.el).onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const nouvelles = lireFichierUtilisateurs(XLSX.read(await f.arrayBuffer()));
+      if (!nouvelles.length) throw new Error('Aucune ligne reconnue : utilisez le modèle (colonnes « Nom complet » et « Rôle »).');
+      lignes = lignes.concat(nouvelles.map((l) => ({ ...l, garder: true })));
+      afficher();
+    } catch (err) { toast(err.message, 'err'); }
+    e.target.value = '';
+  };
+  $('#iu-sug', m.el).onclick = (e) => run(e.target, async () => {
+    const s = await api('utilisateurs.suggestions');
+    if (!s.length) { toast('Toutes les feuilles des cartes importées ont déjà un compte.', ''); return; }
+    const deja = new Set(lignes.map((l) => norm(l.nom_feuille)));
+    lignes = lignes.concat(s.filter((x) => !deja.has(norm(x.nom_feuille))).map((x) => ({ nom_complet: x.nom_complet, role: x.role, telephone: x.telephone, zone: '', nom_feuille: x.nom_feuille, login: '', cartes: x.cartes, garder: true })));
+    afficher();
+  });
+  go.onclick = (e) => run(e.target, async () => {
+    const envoi = lignes.filter((l) => l.garder && !valide(l)).map(({ nom_complet, role, telephone, zone, nom_feuille, login }) => ({ nom_complet, role, telephone, zone, nom_feuille, login }));
+    const r = await api('utilisateurs.importer', { lignes: envoi });
+    const ok = r.resultats.filter((x) => x.ok), ko = r.resultats.filter((x) => !x.ok);
+    $('.modal-body', m.el).innerHTML = `<div class="alert ok"><b>${r.crees}</b> compte(s) créé(s)${r.cartes_rattachees ? `, <b>${nf(r.cartes_rattachees)}</b> carte(s) rattachée(s) aux nouveaux agents` : ''}${r.reclamations_reparties ? `, ${r.reclamations_reparties} réclamation(s) réparties aux nouveaux TSI` : ''}.</div>
+      ${ko.length ? `<div class="alert err"><b>${ko.length} refusé(s) :</b><br>${ko.map((x) => `${esc(x.nom_complet || 'Ligne ' + x.ligne)} : ${esc(x.erreur)}`).join('<br>')}</div>` : ''}
+      ${ok.some((x) => x.avertissement) ? `<div class="alert warn small">${ok.filter((x) => x.avertissement).map((x) => `${esc(x.nom_complet)} : ${esc(x.avertissement)}`).join('<br>')}</div>` : ''}
+      <p>Mot de passe provisoire : <b>${esc(MDP_DEFAUT)}</b>. Chacun devra le changer à sa première connexion.</p>
+      <button class="btn primary" id="iu-liste">${ic('download', 18)}<span>Télécharger la liste des comptes (identifiants)</span></button>`;
+    $('#iu-liste', m.el).onclick = () => exporterXlsx('comptes_crees_SEN-CSU.xlsx', ok.map((x) => ({
+      'Nom complet': x.nom_complet, Identifiant: x.login, 'Mot de passe provisoire': x.mot_de_passe,
+      Rôle: x.role === 'AGENT' ? (x.type_agent === 'BUREAU' ? 'Agent de bureau' : 'Agent de promotion') : (LIB.role[x.role] || x.role), 'Cartes rattachées': x.cartes_rattachees || 0 })), 'Comptes');
+    go.remove();
+    if (apresImport) apresImport();
+  });
+}
+
 /* ---------- Utilisateurs ---------- */
 VIEWS.utilisateurs = async (el) => {
   let users = await api('utilisateurs.liste');
   el.innerHTML = `<div class="page-head"><div><h1>Utilisateurs</h1><div class="muted">Pour un agent, le « nom de la feuille Excel » doit être identique au nom de sa feuille dans le fichier de production.</div></div>
-    <button class="btn primary" id="new">+ Nouvel utilisateur</button></div><div class="card" id="tbl"></div>`;
+    <div class="btn-row"><button class="btn" id="imp-users">${ic('upload', 18)}<span>Importer des utilisateurs</span></button><button class="btn primary" id="new">+ Nouvel utilisateur</button></div></div><div class="card" id="tbl"></div>`;
   const t = dataTable($('#tbl'), {
     rows: users, searchKeys: ['nom_complet', 'login', 'nom_feuille', 'zone', 'role'],
     columns: [{ key: 'nom_complet', label: 'Nom' }, { key: 'login', label: 'Identifiant' },
@@ -1557,6 +1687,7 @@ VIEWS.utilisateurs = async (el) => {
     onRowClick: (u) => formUser(u),
   });
   $('#new').onclick = () => formUser(null);
+  $('#imp-users').onclick = () => importerUtilisateurs(async () => { users = await api('utilisateurs.liste'); t.setRows(users); });
   $('#tbl').addEventListener('click', (e) => { const b = e.target.closest('[data-reset]'); if (b) reinitialiser(users.find((x) => x.id === b.dataset.reset)); });
   async function reinitialiser(u) {
     if (!(await confirmer(`Réinitialiser le mot de passe de <b>${esc(u.nom_complet)}</b> (${esc(u.login)}) ? Il deviendra « <b>${esc(MDP_DEFAUT)}</b> » et devra être changé à la prochaine connexion.`, 'Réinitialiser'))) return;
