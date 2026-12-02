@@ -137,15 +137,16 @@ function dataTable(el, opts) {
   function render() {
     const f = filtered();
     const shown = f.slice(0, st.limit);
+    const colonnes = opts.columns.filter((c) => !c.optionnel || st.rows.some((r) => String(r[c.key] || '').trim()));
     const allSel = f.length > 0 && f.every((r) => st.sel.has(r.id));
     const m = $('.select-all-m input', el); if (m) m.checked = allSel;
     $('[data-count]', el).textContent = `${nf(f.length)} ligne(s)` + (f.length > st.limit ? ` – ${nf(st.limit)} affichées, affinez la recherche` : '');
     $('[data-wrap]', el).innerHTML = `<table><thead><tr>
       ${opts.selectable ? `<th class="cb"><input type="checkbox" data-all ${allSel ? 'checked' : ''} title="Tout cocher (${f.length})"></th>` : ''}
-      ${opts.columns.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
+      ${colonnes.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
       ${shown.length ? shown.map((r) => `<tr data-id="${esc(r.id)}" class="${st.sel.has(r.id) ? 'selected' : ''} ${opts.onRowClick ? 'clickable' : ''}">
         ${opts.selectable ? `<td class="cb"><input type="checkbox" data-id="${esc(r.id)}" ${st.sel.has(r.id) ? 'checked' : ''} aria-label="Sélectionner"></td>` : ''}
-        ${opts.columns.map((c) => `<td data-label="${esc(c.label)}">${c.render ? c.render(r) : esc(r[c.key] ?? '')}</td>`).join('')}</tr>`).join('')
+        ${colonnes.map((c) => `<td data-label="${esc(c.label)}">${c.render ? c.render(r) : esc(r[c.key] ?? '')}</td>`).join('')}</tr>`).join('')
         : `<tr><td colspan="99" class="empty">${esc(opts.emptyText || 'Aucune donnée')}</td></tr>`}
       </tbody></table>`;
     renderBar();
@@ -292,7 +293,8 @@ const MENUS = {
     ['nouvelle-reclamation', 'Nouvelle réclamation', 'edit', 'Réclamer'], ['mes-reclamations', 'Mes réclamations', 'inbox', 'Suivi'],
     ['decharges', 'Décharges', 'file', 'Décharges']],
   DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['decharges', 'Décharges', 'file', 'Décharges']],
-  TSI: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['a-traiter', 'Réclamations à traiter', 'clipboard', 'À traiter']],
+  TSI: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['a-traiter', 'Réclamations à traiter', 'clipboard', 'À traiter'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'],
+    ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'], ['decharges', 'Décharges', 'file', 'Décharges']],
   ADMIN: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['import', 'Importer une production', 'upload', 'Import'],
     ['lots', 'Historique des imports', 'list', 'Imports'], ['reclamations', 'Réclamations', 'clipboard', 'Réclam.'], ['export', 'Export des réclamations', 'download', 'Export'],
     ['decharges', 'Décharges', 'file', 'Décharges'], ['archives', 'Archivage', 'archive', 'Archivage'],
@@ -302,7 +304,7 @@ const MENUS = {
 const BARRE_MOBILE = {
   AGENT: ['dashboard', 'mes-cartes', 'nouvelle-reclamation', 'mes-reclamations'],
   DISTRIBUTION: ['dashboard', 'distribution', 'decharges'],
-  TSI: ['dashboard', 'a-traiter'],
+  TSI: ['dashboard', 'a-traiter', 'mes-cartes', 'inconnues'],
   ADMIN: ['dashboard', 'distribution', 'reclamations', 'utilisateurs'],
 };
 
@@ -423,7 +425,13 @@ VIEWS.dashboard = async (el) => {
       ${stat(d.reclamations.non_retrouves, 'Personnes non retrouvées', 'rouge', '#/mes-reclamations')}
       ${stat(d.reclamations.non_vues, 'Nouvelles réponses', 'bleu', '#/mes-reclamations')}</div>`;
   } else if (d.role === 'TSI') {
-    html += `<div class="stats">
+    html += `<h2>Mes cartes</h2><div class="stats">
+      ${stat(d.cartes.total, 'Cartes à mon nom', '', '#/mes-cartes/TOUTES')}
+      ${stat(d.cartes.PRODUITE, 'Pas encore reçues de la distribution', 'orange', '#/mes-cartes/PRODUITE')}
+      ${stat(d.cartes.REMISE_AGENT, 'Reçues, à remettre aux bénéficiaires', 'bleu', '#/mes-cartes/REMISE_AGENT')}
+      ${stat(d.cartes.REMISE_BENEFICIAIRE, 'Remises aux bénéficiaires', 'vert', '#/mes-cartes/REMISE_BENEFICIAIRE')}
+      ${stat(d.inconnues_disponibles, 'Cartes « Inconnu » à identifier', 'jaune', '#/inconnues')}</div>
+      <h2>Réclamations</h2><div class="stats">
       ${stat(d.reclamations.total, 'Réclamations reçues', '', '#/a-traiter')}
       ${stat(d.reclamations.EN_ATTENTE + d.reclamations.EN_COURS, 'À traiter', 'orange', '#/a-traiter')}
       ${stat(d.reclamations.TRAITEE, 'Traitées', 'vert', '#/a-traiter')}
@@ -466,7 +474,7 @@ VIEWS.dashboard = async (el) => {
     dataTable($('#tab-agents'), {
       rows: d.par_agent, placeholder: 'Rechercher un agent…', searchKeys: ['nom', 'zone'],
       columns: [
-        { key: 'nom', label: 'Agent' }, { label: 'Type', render: (r) => esc(LIB.typeAgent[r.type_agent] || '') },
+        { key: 'nom', label: 'Agent' }, { label: 'Type', render: (r) => esc(r.role === 'TSI' ? 'TSI' : (LIB.typeAgent[r.type_agent] || '')) },
         { label: 'Total', render: (r) => nf(r.total) }, { label: 'À remettre (distribution)', render: (r) => nf(r.PRODUITE) },
         { label: 'Chez l\'agent', render: (r) => nf(r.REMISE_AGENT) }, { label: 'Remises bénéf.', render: (r) => nf(r.REMISE_BENEFICIAIRE) },
         { label: 'Taux de remise', render: (r) => pct(r.REMISE_BENEFICIAIRE, r.total) },
@@ -475,7 +483,7 @@ VIEWS.dashboard = async (el) => {
       onRowClick: S.user.role !== 'AGENT' ? (r) => { location.hash = '#/distribution/' + encodeURIComponent('agent:' + r.id); } : null,
     });
     $('#exp-agents').onclick = () => exporterXlsx('situation_par_agent.xlsx', d.par_agent.map((r) => ({
-      Agent: r.nom, Type: LIB.typeAgent[r.type_agent] || '', Zone: r.zone, 'Total cartes': r.total, 'À remettre (distribution)': r.PRODUITE,
+      Agent: r.nom, Type: r.role === 'TSI' ? 'TSI' : (LIB.typeAgent[r.type_agent] || ''), Zone: r.zone, 'Total cartes': r.total, 'À remettre (distribution)': r.PRODUITE,
       'Chez l\'agent': r.REMISE_AGENT, 'Remises aux bénéficiaires': r.REMISE_BENEFICIAIRE, 'Taux de remise': pct(r.REMISE_BENEFICIAIRE, r.total),
       'Réclamations': r.reclamations, 'Réclamations traitées': r.reclamations_traitees })), 'Situation');
   }
@@ -501,7 +509,7 @@ VIEWS['mes-cartes'] = async (el, param) => {
     ${nbArch ? `<div class="alert info small">${nf(nbArch)} carte(s) plus ancienne(s), déjà remise(s) aux bénéficiaires, ont été archivée(s). Elles figurent dans <a href="#/decharges">Décharges</a>.</div>` : ''}
     <div class="tabs" id="tabs"></div><div id="tbl"></div>`;
   const cols = [
-    { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
+    { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
     { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert" title="Retirée par le bénéficiaire au Service Régional">Remise directe SR</span>' : '') + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
     { label: 'Reçue le', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) },
   ];
@@ -540,12 +548,12 @@ VIEWS['mes-cartes'] = async (el, param) => {
 /* ---------- Agent : cartes Inconnu ---------- */
 VIEWS.inconnues = async (el) => {
   el.innerHTML = `<div class="page-head"><div><h1>Cartes « Inconnu »</h1>
-    <div class="muted">Bénéficiaires dont l'agent n'est pas connu. Si vous les reconnaissez, attribuez-les-vous : l'agent de distribution saura qu'il doit vous les remettre.</div></div></div><div id="tbl"></div>`;
+    <div class="muted">Bénéficiaires dont l'agent n'est pas connu. Agents et TSI : si vous les reconnaissez, attribuez-les-vous. L'agent de distribution saura qu'il doit vous les remettre.</div></div></div><div id="tbl"></div>`;
   const rows = await api('cartes.inconnues');
   const t = dataTable($('#tbl'), {
     rows, selectable: true, placeholder: 'Rechercher un nom, un code d\'immatriculation, un n° de carte…',
     searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'telephone', 'date_naissance'],
-    columns: [{ key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'sexe', label: 'Sexe' },
+    columns: [{ key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'sexe', label: 'Sexe' },
       { key: 'date_naissance', label: 'Naissance' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' }, { label: 'Produite le', render: (r) => fmtDate(r.date_production) }],
     onRowClick: (r) => detailCarte(r.id), emptyText: 'Aucune carte « Inconnu » en attente d\'identification.',
     actions: [{ label: 'Je les reconnais – me les attribuer', cls: 'primary', onClick: async (sel, btn) => {
@@ -570,7 +578,7 @@ VIEWS.distribution = async (el, param) => {
     <div class="card"><div class="toolbar">
       <div class="field grow"><label>Agent / feuille</label><select id="src">
         ${opt('tout', '🔎 Toutes les cartes (rechercher un bénéficiaire)')}
-        <optgroup label="Agents">${f.agents.map((a) => opt('agent:' + a.id, `${a.nom} — ${a.PRODUITE || 0} à remettre${a.actif !== 'OUI' ? ' (inactif)' : ''}`)).join('')}</optgroup>
+        <optgroup label="Agents">${f.agents.map((a) => opt('agent:' + a.id, `${a.nom}${a.role === 'TSI' ? ' (TSI)' : ''} — ${a.PRODUITE || 0} à remettre${a.actif !== 'OUI' ? ' (inactif)' : ''}`)).join('')}</optgroup>
         ${f.feuilles_non_rattachees.length ? `<optgroup label="Feuilles sans agent correspondant">${f.feuilles_non_rattachees.map((x) => opt('feuille:' + x.nom, `${x.nom} (${x.total})`)).join('')}</optgroup>` : ''}
         <optgroup label="Inconnu">${opt('inconnues', `Inconnu – non identifiées (${f.inconnues_libres})`)}</optgroup></select></div>
       <div class="field"><label>Statut</label><select id="st">
@@ -578,7 +586,7 @@ VIEWS.distribution = async (el, param) => {
         <option value="REMISE_BENEFICIAIRE">Remises aux bénéficiaires</option><option value="">Tous</option></select></div></div>
       <div id="info"></div><div id="tbl"></div></div>`;
   const cols = [
-    { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' },
+    { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' },
     { label: 'Origine', render: (r) => (r.inconnu === 'OUI' ? `<span class="badge jaune">Inconnu</span>${r.attribue_par ? ` <span class="small muted">${r.attribue_par.startsWith('Réclamation') ? esc(r.attribue_par) : 'identifiée par ' + esc(r.attribue_par)}</span>` : ''}` : esc(r.agent_feuille)) },
     { label: 'Agent', render: (r) => esc(r.agent_nom || '—') },
     { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert">Remise directe</span>' : '') },
@@ -617,7 +625,7 @@ VIEWS.distribution = async (el, param) => {
     let agentId = '';
     if (ok.some((r) => !r.agent_id)) {
       if (source === 'inconnues') return toast('Ces cartes doivent d\'abord être identifiées par un agent.', 'err');
-      const m = modal({ title: 'Choisir l\'agent destinataire', body: `<div class="field"><label>Agent</label><select id="ag">${f.agents.filter((a) => a.actif === 'OUI').map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}</option>`).join('')}</select></div>`,
+      const m = modal({ title: 'Choisir l\'agent destinataire', body: `<div class="field"><label>Agent</label><select id="ag">${f.agents.filter((a) => a.actif === 'OUI').map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}${a.role === 'TSI' ? ' (TSI)' : ''}</option>`).join('')}</select></div>`,
         foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="ok">Remettre</button>' });
       agentId = await new Promise((res) => { $('#ok', m.el).onclick = () => { const v = $('#ag', m.el).value; m.close(); res(v); }; });
       if (!agentId) return;
@@ -671,18 +679,57 @@ VIEWS.distribution = async (el, param) => {
 
 /* ---------- Import de la production ---------- */
 VIEWS.import = async (el) => {
-  const users = await api('utilisateurs.liste');
+  const [users, param] = await Promise.all([api('utilisateurs.liste'), api('import.parametres').catch(() => ({ feuilles_inconnu: [] }))]);
   const agents = users.filter((u) => u.role === 'AGENT');
-  const idx = {};
+  const idx = {}, parTel = {};
+  const tel9 = (t) => { const d = String(t || '').replace(/\D/g, ''); return d.length >= 9 ? d.slice(-9) : ''; };
   agents.forEach((a) => { if (a.nom_feuille) idx[norm(a.nom_feuille)] = a; });
-  agents.forEach((a) => { if (!idx[norm(a.nom_complet)]) idx[norm(a.nom_complet)] = a; });
+  agents.forEach((a) => { if (!idx[norm(a.nom_complet)]) idx[norm(a.nom_complet)] = a; if (tel9(a.telephone)) parTel[tel9(a.telephone)] = a; });
+  const listeInconnu = (param.feuilles_inconnu || []).map(norm);
+  const estInconnu = (nom) => norm(nom).startsWith('inconnu') || listeInconnu.includes(norm(nom));
+  // colonnes utiles reconnues (même logique que le serveur)
+  const CLES = { 'Code immatriculation': ['code immatriculation', 'codeimmatriculation', 'code d immatriculation', 'immatriculation', 'matricule'],
+    'N° carte': ['numero carte', 'n carte', 'numero de carte', 'carte'], 'Famille (N° adhésion)': ['n adhesion', 'numero adhesion', 'code famille', 'codefamille'],
+    'Nom': ['nom'], 'Prénom': ['prenom', 'prenoms'], 'Date de naissance': ['date naissance', 'date de naissance', 'datenaissance'], 'Sexe': ['sexe'],
+    'Téléphone': ['telephone', 'tel'], 'Commune': ['commune'], 'Qualité': ['qualite', 'lienavecadherent', 'lien avec adherent'], 'Statut': ['statut carte'] };
+  const colTel = (cols) => cols.find((c) => ['saisie par tel', 'saisie par telephone'].includes(norm(c)));
+  const colStatut = (cols) => cols.find((c) => ['statut carte', 'statut de la carte'].includes(norm(c)));
   let fichier = null; let feuilles = [];
   el.innerHTML = `<div class="page-head"><div><h1>Importer une production</h1>
-    <div class="muted">Fichier Excel avec <b>une feuille par agent</b> (le nom de la feuille = nom de l'agent) et éventuellement une feuille « Inconnu ».</div></div></div>
+    <div class="muted">Fichier Excel avec <b>une feuille par agent</b> (le nom de la feuille = nom de l'agent). Les feuilles cochées « Inconnu » sont visibles par tous les agents.</div></div></div>
     <div class="card"><div class="toolbar">
       <div class="field grow"><label>Fichier Excel (.xlsx, .xls)</label><input type="file" id="file" accept=".xlsx,.xls,.csv"></div>
       <div class="field" style="min-width:140px"><label>Ligne des en-têtes</label><input type="text" id="hdr" value="1" inputmode="numeric"></div></div>
+      ${param.feuilles_inconnu && param.feuilles_inconnu.length ? `<div class="muted small" style="margin-bottom:8px">Rattachées à « Inconnu » par défaut : ${param.feuilles_inconnu.map((f) => '<b>' + esc(f) + '</b>').join(', ')} et toute feuille dont le nom commence par « Inconnu ».</div>` : ''}
       <div id="preview"></div></div><div id="result"></div>`;
+  const rattacher = (f) => {
+    if (f.inconnu) { f.agent = null; f.parTel = false; return; }
+    f.agent = idx[norm(f.nom)] || null; f.parTel = false;
+    if (!f.agent && f.colTel) {
+      const cpt = {}; f.lignes.forEach((l) => { const t = tel9(l[f.colTel]); if (t) cpt[t] = (cpt[t] || 0) + 1; });
+      const t = Object.keys(cpt).sort((x, y) => cpt[y] - cpt[x])[0];
+      if (t && parTel[t]) { f.agent = parTel[t]; f.parTel = true; }
+    }
+  };
+  const afficher = () => {
+    const total = feuilles.reduce((s, f) => s + f.aImporter, 0);
+    const sansAgent = feuilles.filter((f) => !f.inconnu && !f.agent);
+    const cols = feuilles[0] ? feuilles[0].colonnes : [];
+    const reconnues = Object.entries(CLES).filter(([, syn]) => cols.some((c) => syn.includes(norm(c)))).map(([k]) => k);
+    const horsStatut = feuilles.reduce((s, f) => s + (f.lignes.length - f.aImporter), 0);
+    $('#preview').innerHTML = `<h3>Aperçu : ${feuilles.length} feuille(s), ${nf(total)} carte(s) à importer</h3>
+      <div class="alert info small"><b>Colonnes utilisées :</b> ${reconnues.map(esc).join(', ') || 'aucune reconnue'}. Toutes les autres colonnes (CNI, adresse, région, photo…) sont conservées dans le détail de chaque carte.
+        ${horsStatut ? `<br><b>${nf(horsStatut)}</b> ligne(s) ignorée(s) : STATUT_CARTE différent de « PRODUITE ».` : ''}</div>
+      ${sansAgent.length ? `<div class="alert warn">${sansAgent.length} feuille(s) sans agent correspondant : ${sansAgent.map((f) => '<b>' + esc(f.nom) + '</b>').join(', ')}.
+        Elles seront importées et rattachées automatiquement dès qu'un agent sera créé avec ce nom (ou ce « nom de feuille »), ou avec le téléphone de saisie du fichier. Vous pouvez aussi les cocher « Inconnu ».</div>` : ''}
+      <div class="table-wrap"><table><thead><tr><th>Feuille</th><th>Cartes</th><th>Inconnu</th><th>Rattachement</th></tr></thead><tbody>
+      ${feuilles.map((f, i) => `<tr><td data-label="Feuille"><b>${esc(f.nom)}</b></td><td data-label="Cartes">${nf(f.aImporter)}</td>
+        <td data-label="Inconnu"><label style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" data-inc="${i}" ${f.inconnu ? 'checked' : ''}> Inconnu</label></td>
+        <td data-label="Rattachement">${f.inconnu ? '<span class="badge jaune">Inconnu – visible par tous</span>' : f.agent ? `<span class="badge vert">${esc(f.agent.nom_complet)}</span>${f.parTel ? ' <span class="small muted">(par le téléphone de saisie)</span>' : ''}` : '<span class="badge rouge">Aucun agent</span>'}</td></tr>`).join('')}</tbody></table></div>
+      <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="go" ${total ? '' : 'disabled'}>Importer ${nf(total)} carte(s) avec le statut « Produite »</button></div>`;
+    $$('[data-inc]').forEach((cb) => { cb.onchange = () => { const f = feuilles[+cb.dataset.inc]; f.inconnu = cb.checked; rattacher(f); afficher(); }; });
+    $('#go').onclick = (e) => importer(e.target);
+  };
   const lire = async () => {
     const file = $('#file').files[0];
     if (!file) return;
@@ -693,21 +740,14 @@ VIEWS.import = async (el) => {
     feuilles = wb.SheetNames.map((nom) => {
       const lignes = XLSX.utils.sheet_to_json(wb.Sheets[nom], { defval: '', raw: false, range: hdr - 1, dateNF: 'dd/mm/yyyy' })
         .filter((l) => Object.values(l).some((v) => String(v).trim() !== ''));
-      const inconnu = norm(nom).startsWith('inconnu');
-      const agent = inconnu ? null : idx[norm(nom)];
-      return { nom: nom.trim(), lignes, inconnu, agent, colonnes: lignes[0] ? Object.keys(lignes[0]) : [] };
+      const colonnes = lignes[0] ? Object.keys(lignes[0]) : [];
+      const cs = colStatut(colonnes);
+      const f = { nom: nom.trim(), lignes, colonnes, inconnu: estInconnu(nom), colTel: colTel(colonnes),
+        aImporter: cs ? lignes.filter((l) => !String(l[cs]).trim() || norm(l[cs]) === 'produite').length : lignes.length };
+      rattacher(f);
+      return f;
     }).filter((f) => f.lignes.length);
-    const total = feuilles.reduce((s, f) => s + f.lignes.length, 0);
-    const sansAgent = feuilles.filter((f) => !f.inconnu && !f.agent);
-    $('#preview').innerHTML = `<h3>Aperçu : ${feuilles.length} feuille(s), ${nf(total)} carte(s)</h3>
-      ${sansAgent.length ? `<div class="alert warn">${sansAgent.length} feuille(s) ne correspondent à aucun agent : ${sansAgent.map((f) => '<b>' + esc(f.nom) + '</b>').join(', ')}.
-        Elles seront importées et rattachées automatiquement dès qu'un agent aura ce « nom de feuille ».</div>` : ''}
-      <div class="table-wrap"><table><thead><tr><th>Feuille</th><th>Cartes</th><th>Rattachement</th><th>Colonnes</th></tr></thead><tbody>
-      ${feuilles.map((f) => `<tr><td><b>${esc(f.nom)}</b></td><td>${nf(f.lignes.length)}</td>
-        <td>${f.inconnu ? '<span class="badge jaune">Inconnu – visible par tous</span>' : f.agent ? `<span class="badge vert">${esc(f.agent.nom_complet)}</span>` : '<span class="badge rouge">Aucun agent</span>'}</td>
-        <td class="small muted">${esc(f.colonnes.join(', '))}</td></tr>`).join('')}</tbody></table></div>
-      <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="go" ${total ? '' : 'disabled'}>Importer ${nf(total)} carte(s) avec le statut « Produite »</button></div>`;
-    $('#go').onclick = (e) => importer(e.target);
+    afficher();
   };
   $('#file').onchange = () => lire().catch((e) => { $('#preview').innerHTML = `<div class="alert err">Lecture impossible : ${esc(e.message)}</div>`; });
   $('#hdr').onchange = () => lire().catch(() => {});
@@ -720,7 +760,7 @@ VIEWS.import = async (el) => {
       for (let i = 0; i < f.lignes.length; i += taille) {
         const part = f.lignes.slice(i, i + taille);
         if (n + part.length > taille && cur.length) { morceaux.push(cur); cur = []; n = 0; }
-        cur.push({ nom: f.nom, lignes: part }); n += part.length;
+        cur.push({ nom: f.nom, inconnu: f.inconnu, lignes: part }); n += part.length;
       }
     });
     if (cur.length) morceaux.push(cur);
@@ -733,18 +773,18 @@ VIEWS.import = async (el) => {
         const r = await api('cartes.importer', { lot_id: lotId, nom_fichier: fichier, feuilles: morceaux[i] });
         lotId = r.lot_id; importees += r.importees; doublons += r.doublons;
         r.rapport.forEach((x) => {
-          const o = rapport[x.feuille] || (rapport[x.feuille] = { ...x, importees: 0, doublons: 0 });
-          o.importees += x.importees; o.doublons += x.doublons;
+          const o = rapport[x.feuille] || (rapport[x.feuille] = { ...x, importees: 0, doublons: 0, hors_statut: 0 });
+          o.importees += x.importees; o.doublons += x.doublons; o.hors_statut += x.hors_statut || 0;
         });
         rapprochees += r.rapprochees || 0;
         $('#bar').style.width = Math.round(((i + 1) / morceaux.length) * 100) + '%';
       }
-      const champs = { numero_carte: 'N° carte', code_immatriculation: 'Code immatriculation', code_famille: 'Code famille', nom_complet: 'Nom complet', prenom: 'Prénom', nom: 'Nom', sexe: 'Sexe', date_naissance: 'Naissance', telephone: 'Téléphone', commune: 'Commune', qualite: 'Qualité', matricule_adherent: 'Matricule adhérent' };
+      const champs = { numero_carte: 'N° carte', code_immatriculation: 'Code immatriculation', code_famille: 'Famille (N° adhésion)', statut_source: 'Statut', saisie_tel: 'Agent (tél. de saisie)', saisie_nom: 'Agent (nom de saisie)', saisie_prenom: 'Agent (prénom de saisie)', nom_complet: 'Nom complet', prenom: 'Prénom', nom: 'Nom', sexe: 'Sexe', date_naissance: 'Naissance', telephone: 'Téléphone', commune: 'Commune', qualite: 'Qualité', matricule_adherent: 'Matricule adhérent' };
       $('#result').innerHTML = `<div class="card"><div class="alert ok"><b>${nf(importees)}</b> carte(s) importée(s) avec le statut « Produite ». ${doublons ? `<b>${nf(doublons)}</b> doublon(s) ignoré(s) (n° de carte ou code d'immatriculation déjà présent).` : ''}</div>
         ${rapprochees ? `<div class="alert info"><b>${nf(rapprochees)}</b> carte(s) correspondent à des réclamations traitées (même code d'immatriculation ou n° de carte) : elles ont été liées et les agents concernés notifiés.</div>` : ''}
         <div class="table-wrap"><table><thead><tr><th>Feuille</th><th>Rattachement</th><th>Importées</th><th>Doublons</th><th>Colonnes reconnues</th></tr></thead><tbody>
-        ${Object.values(rapport).map((x) => `<tr><td>${esc(x.feuille)}</td><td>${esc(x.rattachement)}</td><td>${nf(x.importees)}</td><td>${nf(x.doublons)}</td>
-          <td class="small">${Object.entries(x.colonnes).map(([k, v]) => `${esc(champs[k] || k)} ← « ${esc(v)} »`).join('<br>') || '<span class="badge rouge">aucune</span>'}</td></tr>`).join('')}
+        ${Object.values(rapport).map((x) => `<tr><td data-label="Feuille">${esc(x.feuille)}</td><td data-label="Rattachement">${esc(x.rattachement)}</td><td data-label="Importées">${nf(x.importees)}${x.hors_statut ? ` <span class="small muted">(${nf(x.hors_statut)} non « PRODUITE »)</span>` : ''}</td><td data-label="Doublons">${nf(x.doublons)}</td>
+          <td data-label="Colonnes" class="small">${Object.entries(x.colonnes).map(([k, v]) => `${esc(champs[k] || k)} ← « ${esc(v)} »`).join('<br>') || '<span class="badge rouge">aucune</span>'}</td></tr>`).join('')}
         </tbody></table></div><p class="muted small">Toutes les colonnes du fichier sont conservées et visibles dans le détail de chaque carte.</p>
         <a class="btn primary" href="#/distribution">Aller à la distribution</a></div>`;
     } catch (e) {
@@ -1344,14 +1384,14 @@ const jourFr = (iso) => (iso ? fmtDate(iso) : '');
 const premierDuMois = () => today().slice(0, 8) + '01';
 
 VIEWS.decharges = async (el) => {
-  const estAgent = S.user.role === 'AGENT';
+  const estAgent = S.user.role === 'AGENT' || S.user.role === 'TSI';
   const agents = estAgent ? [] : await api('decharges.agents');
   el.innerHTML = `<div class="page-head"><div><h1>Décharges</h1>
     <div class="muted">Listes signables des cartes remises, en PDF ou Excel. Les cartes archivées sont incluses.</div></div></div>
     <div class="card"><div class="grid g4">
       ${estAgent ? '<input type="hidden" id="d-type" value="BENEFICIAIRE">' : `<div class="field"><label>Type de décharge</label><select id="d-type">
         <option value="BENEFICIAIRE">Remises aux bénéficiaires</option><option value="AGENT">Remises aux agents</option></select></div>
-      <div class="field"><label>Agent</label><select id="d-agent"><option value="">Tous les agents</option><option value="__DIRECT__">Remises directes (Service Régional)</option>${agents.map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}${a.actif !== 'OUI' ? ' (inactif)' : ''}</option>`).join('')}</select></div>`}
+      <div class="field"><label>Agent</label><select id="d-agent"><option value="">Tous les agents</option><option value="__DIRECT__">Remises directes (Service Régional)</option>${agents.map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}${a.role === 'TSI' ? ' (TSI)' : ''}${a.actif !== 'OUI' ? ' (inactif)' : ''}</option>`).join('')}</select></div>`}
       <div class="field"><label>Du</label><input type="date" id="d-du" value="${premierDuMois()}" max="${today()}"></div>
       <div class="field"><label>Au</label><input type="date" id="d-au" value="${today()}" max="${today()}"></div></div>
       <button class="btn primary" id="d-go">Afficher</button></div>
@@ -1373,7 +1413,7 @@ VIEWS.decharges = async (el) => {
     dataTable($('#d-tbl'), {
       rows: L.map((c, i) => Object.assign({ id: String(i) }, c)), placeholder: 'Rechercher un nom, un n° de carte, un code…',
       searchKeys: ['numero_carte', 'code_immatriculation', 'nom_complet', 'agent_nom'],
-      columns: [{ label: 'Agent', render: (c) => (c.remise_directe === 'OUI' ? `<span class="badge vert">Remise directe</span> <span class="small">${esc(c.remis_benef_par)}</span>` : esc(c.agent_nom)) }, { key: 'numero_carte', label: 'N° carte' }, { key: 'code_immatriculation', label: 'Code immat.' },
+      columns: [{ label: 'Agent', render: (c) => (c.remise_directe === 'OUI' ? `<span class="badge vert">Remise directe</span> <span class="small">${esc(c.remis_benef_par)}</span>` : esc(c.agent_nom)) }, { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' },
         { key: 'nom_complet', label: 'Bénéficiaire' },
         { label: benef ? 'Remise au bénéficiaire' : 'Remise à l\'agent', render: (c) => jourFr(benef ? c.date_remise_benef : c.date_remise_agent) },
         { label: 'Archivée', render: (c) => (c.archivee === 'OUI' ? '<span class="badge">Archivée</span>' : '') }],
@@ -1420,16 +1460,20 @@ async function genererDechargePdf(d, p) {
     doc.text(g.direct ? `Remises directes au Service Régional – ${g.par}` : `Agent : ${g.agent}`, 12, 37);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
     doc.text(g.direct ? `${g.lignes.length} carte(s) retirée(s) par les bénéficiaires au Service Régional` : benef ? `${g.lignes.length} carte(s) remise(s) aux bénéficiaires` : `Remise du ${jourFr(g.jour)} – ${g.lignes.length} carte(s)${g.par ? ' – remises par ' + g.par : ''}`, 12, 42);
-    const head = benef ? [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', g.direct ? 'Agent (enrôlement)' : 'Téléphone', 'Remise le', 'Émargement']]
+    const avecNum = g.lignes.some((c) => c.numero_carte);
+    const head0 = benef ? [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', g.direct ? 'Agent (enrôlement)' : 'Téléphone', 'Remise le', 'Émargement']]
       : [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', 'Date naiss.', 'Qualité', 'Commune']];
-    const body = g.lignes.map((c, i) => (benef ? [i + 1, c.numero_carte, c.code_immatriculation, c.nom_complet, g.direct ? (c.agent_nom || 'Inconnu') : c.telephone, jourFr(c.date_remise_benef), '']
+    const sansNum = (row) => (avecNum ? row : row.filter((_, i) => i !== 1));
+    const head = head0.map(sansNum);
+    const body0 = g.lignes.map((c, i) => (benef ? [i + 1, c.numero_carte, c.code_immatriculation, c.nom_complet, g.direct ? (c.agent_nom || 'Inconnu') : c.telephone, jourFr(c.date_remise_benef), '']
       : [i + 1, c.numero_carte, c.code_immatriculation, c.nom_complet, c.date_naissance, c.qualite, c.commune]));
+    const body = body0.map(sansNum);
     doc.autoTable({
       head, body, startY: 46, margin: { left: 12, right: 12, top: 34 }, theme: 'grid',
       styles: { fontSize: 8.5, cellPadding: benef ? 2.6 : 1.8, valign: 'middle' },
       headStyles: { fillColor: [15, 107, 60], textColor: 255, fontStyle: 'bold' },
       alternateRowStyles: { fillColor: [244, 248, 245] },
-      columnStyles: benef ? { 0: { cellWidth: 9 }, 6: { cellWidth: 34 } } : { 0: { cellWidth: 9 } },
+      columnStyles: benef ? { 0: { cellWidth: 9 }, [avecNum ? 6 : 5]: { cellWidth: 34 } } : { 0: { cellWidth: 9 } },
       didDrawPage: () => entete(), // en-tête répété sur chaque page du tableau
     });
     let y = doc.lastAutoTable.finalY + 8;
@@ -1601,7 +1645,7 @@ function start() {
   route();
   chargerNotifs();
   clearInterval(S.poll);
-  S.poll = setInterval(chargerNotifs, 90000);
+  S.poll = setInterval(() => { if (!document.hidden) chargerNotifs(); }, 45000);
   if (S.user.doit_changer_mdp === 'OUI') changerMotDePasse(true);
   // rafraîchir le profil (rôle modifié, compte désactivé…)
   api('auth.moi').then((u) => { S.user = u; localStorage.setItem('cmu_user', JSON.stringify(u)); }).catch(() => {});
