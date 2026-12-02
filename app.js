@@ -29,7 +29,9 @@ function toast(msg, type = '') {
   const el = document.createElement('div');
   el.className = 'toast ' + type;
   el.textContent = msg;
-  $('#toast-root').appendChild(el);
+  const root = $('#toast-root');
+  while (root.children.length >= 2) root.firstChild.remove(); // 2 messages au plus à l'écran
+  root.appendChild(el);
   setTimeout(() => el.remove(), type === 'err' ? 7000 : 4000);
 }
 
@@ -213,7 +215,10 @@ function renderLogin() {
     <div class="field"><label for="pw">Mot de passe</label><input type="password" id="pw" autocomplete="current-password" required></div>
     <div id="login-err"></div>
     <button class="btn primary" style="width:100%" type="submit">Se connecter</button>
-    <p class="muted small" style="text-align:center;margin:14px 0 0">Mot de passe oublié ? Demandez à l'administrateur de le réinitialiser.</p></form></div>`;
+    <p class="muted small" style="text-align:center;margin:14px 0 0">Mot de passe oublié ? Demandez à l'administrateur de le réinitialiser.</p>
+    <button type="button" class="btn install-btn" id="install-login" style="width:100%;margin-top:14px">${ic('download', 18)}<span>Installer l'application</span></button></form></div>`;
+  $('#install-login').onclick = installerApplication;
+  majBoutonsInstall();
   $('#login-form').onsubmit = async (e) => {
     e.preventDefault();
     const btn = $('button[type=submit]', e.target);
@@ -311,6 +316,7 @@ function renderShell() {
         <button class="btn ghost drawer-close only-narrow" id="drawer-close" aria-label="Fermer le menu">${ic('close', 26)}</button></div>
       <div class="who"><b>${esc(u.nom_complet)}</b><div class="small">${esc(sousTitre)}</div></div>
       <nav>${menu.map(([k, l, i]) => `<a href="#/${k}" data-nav="${k}">${ic(i)}<span>${esc(l)}</span></a>`).join('')}</nav>
+      <button class="btn install-side install-btn" id="install-side">${ic('download')}<span>Installer l'application</span></button>
       <button class="btn logout-side" id="logout-side">${ic('logout')}<span>Se déconnecter</span></button>
     </aside>
     <div class="drawer-bg" id="drawer-bg"></div>
@@ -335,6 +341,8 @@ function renderShell() {
   $('#logout-btn').onclick = logout;
   $('#logout-side').onclick = logout;
   $('#bell').onclick = toggleNotifs;
+  $('#install-side').onclick = () => { ouvrir(false); installerApplication(); };
+  majBoutonsInstall();
 }
 
 async function chargerNotifs() {
@@ -395,7 +403,10 @@ const pct = (a, b) => (b ? Math.round((a / b) * 100) + ' %' : '—');
 VIEWS.dashboard = async (el) => {
   const d = await api('tableau.bord');
   const u = S.user;
-  let html = `<div class="page-head"><div><h1>Bonjour ${esc(u.nom_complet)}</h1><div class="muted">Situation au ${fmtDate(new Date().toISOString(), 1)}</div></div></div>`;
+  let html = (!estInstallee() && localStorage.getItem('cmu_install_ferme') !== '1' && window.matchMedia('(max-width: 860px)').matches)
+    ? `<div class="install-banner install-btn" id="install-banner"><img src="img/icon-192.png" alt=""><div><b>Installez l'application</b><div class="small">Accès direct depuis l'écran d'accueil, en plein écran.</div></div>
+        <button class="btn primary sm" id="install-go">Installer</button><button class="btn ghost sm" id="install-x" aria-label="Fermer">${ic('close', 18)}</button></div>` : '';
+  html += `<div class="page-head"><div><h1>Bonjour ${esc(u.nom_complet)}</h1><div class="muted">Situation au ${fmtDate(new Date().toISOString(), 1)}</div></div></div>`;
   if (d.role === 'AGENT') {
     html += `<a class="btn primary big-action" href="#/nouvelle-reclamation">${ic('edit', 22)}<span>Nouvelle réclamation</span></a>
       <h2>Mes cartes</h2><div class="stats">
@@ -447,6 +458,10 @@ VIEWS.dashboard = async (el) => {
     if (d.par_tsi) html += `<div class="card"><h2>Charge des TSI</h2><div id="tab-tsi"></div></div>`;
   }
   el.innerHTML = html;
+  if ($('#install-go')) {
+    $('#install-go').onclick = installerApplication;
+    $('#install-x').onclick = () => { localStorage.setItem('cmu_install_ferme', '1'); $('#install-banner').remove(); };
+  }
   if (d.par_agent && d.par_agent.length) {
     dataTable($('#tab-agents'), {
       rows: d.par_agent, placeholder: 'Rechercher un agent…', searchKeys: ['nom', 'zone'],
@@ -466,7 +481,7 @@ VIEWS.dashboard = async (el) => {
   }
   if (d.par_tsi) {
     dataTable($('#tab-tsi'), {
-      rows: d.par_tsi, columns: [{ key: 'nom', label: 'TSI' }, { label: 'Actif', render: (r) => (r.actif === 'OUI' ? '<span class="badge vert">Oui</span>' : '<span class="badge rouge">Non</span>') },
+      rows: d.par_tsi, columns: [{ key: 'nom', label: 'TSI' }, { label: 'État', render: (r) => (r.actif !== 'OUI' ? '<span class="badge rouge">Désactivé</span>' : r.indisponible === 'OUI' ? '<span class="badge orange">Indisponible</span>' : '<span class="badge vert">Disponible</span>') },
         { label: 'Affectées', render: (r) => nf(r.total) }, { label: 'Ouvertes', render: (r) => nf(r.ouvertes) }, { label: 'Traitées', render: (r) => nf(r.traitees) }],
     });
   }
@@ -1024,18 +1039,94 @@ VIEWS['mes-reclamations'] = async (el) => {
   dataTable($('#tbl'), { rows, columns: colsRec(false, false), searchKeys: searchRec, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; }, emptyText: 'Aucune réclamation envoyée.' });
 };
 
+/** Fenêtre de transfert de réclamations vers un autre TSI. Renvoie true si un transfert a eu lieu. */
+async function transfererReclamations(ids, titre) {
+  const coll = await api('tsi.collegues');
+  const dispo = coll.filter((c) => c.disponible);
+  if (!dispo.length) { toast('Aucun autre TSI disponible pour le moment.', 'err'); return false; }
+  return new Promise((resolve) => {
+    let fait = false;
+    const m = modal({
+      title: titre || `Transférer ${ids.length} réclamation(s)`,
+      body: `<div class="field"><label>Transférer à</label><select id="tr-dest">
+          <option value="">Répartir équitablement entre les TSI disponibles</option>
+          ${dispo.map((c) => `<option value="${esc(c.id)}">${esc(c.nom)} – ${c.ouvertes} en cours</option>`).join('')}</select></div>
+        ${coll.length > dispo.length ? `<div class="muted small">Indisponible(s) : ${coll.filter((c) => !c.disponible).map((c) => esc(c.nom)).join(', ')}</div>` : ''}
+        <div class="alert info small" style="margin-top:10px">Le ou les TSI destinataires sont notifiés. Les personnes déjà traitées dans ces réclamations restent enregistrées.</div>`,
+      foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="tr-ok">Transférer</button>',
+    });
+    $('#tr-ok', m.el).onclick = (e) => run(e.target, async () => {
+      const r = await api('reclamations.transferer', { ids, tsi_id: $('#tr-dest', m.el).value });
+      fait = r.transferees > 0;
+      m.close();
+      toast(`${r.transferees} réclamation(s) transférée(s)` + (r.destinataires.length ? ` à ${r.destinataires.map((d) => `${d.nom} (${d.nb})`).join(', ')}` : '') + (r.refus.length ? `. ${r.refus.length} non transférée(s).` : '.'), r.refus.length ? '' : 'ok');
+      resolve(fait);
+    });
+    new MutationObserver((_, obs) => { if (!m.el.isConnected) { obs.disconnect(); resolve(fait); } }).observe($('#modal-root'), { childList: true });
+  });
+}
+
 VIEWS['a-traiter'] = async (el) => {
-  const rows = await api('reclamations.liste');
+  let rows = await api('reclamations.liste');
+  const moi = await api('auth.moi');
+  S.user = moi; localStorage.setItem('cmu_user', JSON.stringify(moi));
   let onglet = 'ouvertes';
   el.innerHTML = `<div class="page-head"><div><h1>Réclamations à traiter</h1><div class="muted">Les réclamations vous sont réparties automatiquement et équitablement.</div></div></div>
-    <div class="tabs" id="tabs"></div><div class="card" id="tbl"></div>`;
+    <div id="dispo"></div><div class="tabs" id="tabs"></div><div class="card" id="tbl"></div>`;
+  const ouvertes = () => rows.filter((r) => r.statut !== 'TRAITEE');
   const f = () => rows.filter((r) => (onglet === 'ouvertes' ? r.statut !== 'TRAITEE' : onglet === 'traitees' ? r.statut === 'TRAITEE' : true));
-  const t = dataTable($('#tbl'), { rows: [], columns: colsRec(true, false), searchKeys: searchRec, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; }, emptyText: 'Rien à traiter pour le moment 👍' });
+  const recharger = async () => { rows = await api('reclamations.liste'); tabs(); t.setRows(f()); t.clear(); dispo(); };
+  const t = dataTable($('#tbl'), {
+    rows: [], columns: colsRec(true, false), searchKeys: searchRec, selectable: true,
+    onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; }, emptyText: 'Rien à traiter pour le moment 👍',
+    actions: [{ label: 'Transférer à un autre TSI', cls: 'primary', visible: (sel) => sel.some((r) => r.statut !== 'TRAITEE'),
+      onClick: async (sel) => { if (await transfererReclamations(sel.filter((r) => r.statut !== 'TRAITEE').map((r) => r.id))) recharger(); } }],
+  });
+  function dispo() {
+    const indispo = S.user.indisponible === 'OUI';
+    $('#dispo').innerHTML = indispo
+      ? `<div class="alert warn btn-row" style="justify-content:space-between"><span><b>Vous êtes indisponible</b> : vous ne recevez plus de nouvelles réclamations.</span>
+          <button class="btn primary" id="dispo-btn">Je suis de nouveau disponible</button></div>`
+      : `<div class="card btn-row" style="justify-content:space-between;padding:12px 16px"><span><span class="badge vert">Disponible</span> Vous recevez les nouvelles réclamations.</span>
+          <button class="btn" id="dispo-btn">Je serai indisponible…</button></div>`;
+    $('#dispo-btn').onclick = indispo ? redevenirDispo : seDeclarerIndispo;
+  }
+  async function redevenirDispo(e) {
+    await run(e.target, async () => {
+      const r = await api('tsi.disponibilite', { indisponible: false });
+      S.user.indisponible = ''; localStorage.setItem('cmu_user', JSON.stringify(S.user));
+      toast('Vous êtes de nouveau disponible.' + (r.reparties ? ` ${r.reparties} réclamation(s) en attente vous ont été attribuées.` : ''), 'ok');
+      await recharger();
+    });
+  }
+  async function seDeclarerIndispo() {
+    const n = ouvertes().length;
+    const coll = await api('tsi.collegues');
+    const dispoColl = coll.filter((c) => c.disponible);
+    const m = modal({
+      title: 'Me déclarer indisponible',
+      body: `<p>Vous ne recevrez plus de nouvelles réclamations jusqu'à ce que vous vous déclariez de nouveau disponible.</p>
+        ${n ? `<label style="display:flex;gap:10px;align-items:center;margin-bottom:10px"><input type="checkbox" id="ind-tr" ${dispoColl.length ? 'checked' : 'disabled'}> Transférer mes <b>${n}</b> réclamation(s) en cours</label>
+          <div class="field" id="ind-dest-f"><label>À qui ?</label><select id="ind-dest"><option value="">Répartir équitablement entre les TSI disponibles</option>
+          ${dispoColl.map((c) => `<option value="${esc(c.id)}">${esc(c.nom)} – ${c.ouvertes} en cours</option>`).join('')}</select></div>
+          ${dispoColl.length ? '' : '<div class="alert warn small">Aucun autre TSI n\'est disponible : vos réclamations resteront chez vous.</div>'}` : '<div class="muted">Vous n\'avez aucune réclamation en cours.</div>'}`,
+      foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="ind-ok">Confirmer</button>',
+    });
+    if ($('#ind-tr', m.el)) $('#ind-tr', m.el).onchange = (e) => { $('#ind-dest-f', m.el).style.display = e.target.checked ? '' : 'none'; };
+    $('#ind-ok', m.el).onclick = (e) => run(e.target, async () => {
+      const tr = $('#ind-tr', m.el) ? $('#ind-tr', m.el).checked : false;
+      const r = await api('tsi.disponibilite', { indisponible: true, transferer: tr, tsi_id: tr ? $('#ind-dest', m.el).value : '' });
+      S.user.indisponible = 'OUI'; localStorage.setItem('cmu_user', JSON.stringify(S.user));
+      m.close();
+      toast('Vous êtes indisponible.' + (r.transferees ? ` ${r.transferees} réclamation(s) transférée(s) à ${r.destinataires.map((d) => `${d.nom} (${d.nb})`).join(', ')}.` : ''), 'ok');
+      await recharger();
+    });
+  }
   const tabs = () => {
-    $('#tabs').innerHTML = [['ouvertes', 'À traiter'], ['traitees', 'Traitées'], ['toutes', 'Toutes']].map(([k, l]) => `<button class="${k === onglet ? 'active' : ''}" data-k="${k}">${l}</button>`).join('');
+    $('#tabs').innerHTML = [['ouvertes', `À traiter (${ouvertes().length})`], ['traitees', 'Traitées'], ['toutes', 'Toutes']].map(([k, l]) => `<button class="${k === onglet ? 'active' : ''}" data-k="${k}">${l}</button>`).join('');
     $$('#tabs button').forEach((b) => { b.onclick = () => { onglet = b.dataset.k; tabs(); t.setRows(f()); }; });
   };
-  tabs(); t.setRows(f());
+  tabs(); t.setRows(f()); dispo();
 };
 
 VIEWS.reclamations = async (el) => {
@@ -1046,10 +1137,12 @@ VIEWS.reclamations = async (el) => {
     <div class="card"><div class="toolbar">
       <div class="field"><label>Statut</label><select id="f-st"><option value="">Tous</option>${Object.entries(LIB.rec).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></div>
       <div class="field"><label>Type</label><select id="f-ty"><option value="">Tous</option>${Object.entries(LIB.typeRec).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
-      <div class="field"><label>TSI</label><select id="f-tsi"><option value="">Tous</option>${tsis.map((u) => `<option value="${esc(u.id)}">${esc(u.nom_complet)}</option>`).join('')}</select></div></div>
+      <div class="field"><label>TSI</label><select id="f-tsi"><option value="">Tous</option>${tsis.map((u) => `<option value="${esc(u.id)}">${esc(u.nom_complet)}${u.indisponible === 'OUI' ? ' (indisponible)' : ''}</option>`).join('')}</select></div></div>
       <div id="tbl"></div></div>`;
-  const t = dataTable($('#tbl'), { rows: [], columns: colsRec(true, true), searchKeys: searchRec, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; } });
-  const charger = async () => t.setRows(await api('reclamations.liste', { statut: $('#f-st').value, type: $('#f-ty').value, tsi_id: $('#f-tsi').value }));
+  const t = dataTable($('#tbl'), { rows: [], columns: colsRec(true, true), searchKeys: searchRec, selectable: true, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; },
+    actions: [{ label: 'Transférer à un autre TSI', cls: 'primary', visible: (sel) => sel.some((r) => r.statut !== 'TRAITEE'),
+      onClick: async (sel) => { if (await transfererReclamations(sel.filter((r) => r.statut !== 'TRAITEE').map((r) => r.id))) charger(); } }] });
+  const charger = async () => { t.setRows(await api('reclamations.liste', { statut: $('#f-st').value, type: $('#f-ty').value, tsi_id: $('#f-tsi').value })); t.clear(); };
   ['#f-st', '#f-ty', '#f-tsi'].forEach((s) => { $(s).onchange = charger; });
   $('#redis').onclick = (e) => run(e.target, async () => { const r = await api('reclamations.redistribuer'); toast(r.message || `${r.reparties} réclamation(s) réparties.`, 'ok'); charger(); });
   charger();
@@ -1094,7 +1187,7 @@ VIEWS.reclamation = async (el, id) => {
   const pay = r.paiement_adhesion ? `<dt>Paiement adhésion</dt><dd>${esc(r.paiement_adhesion)} le ${dateAff(r.date_paiement_adhesion)} (${esc(r.type_piece_paiement_adhesion)})</dd>
     <dt>Cotisation</dt><dd>${esc(r.cotisation)} – opération ${dateAff(r.date_operation_cotisation)}, cotisation ${dateAff(r.date_cotisation)}, ${esc(r.duree)} (${esc(r.type_piece_cotisation)})</dd>` : '';
   el.innerHTML = `<div class="page-head"><div><a href="${retour}" class="small">← Retour</a><h1>Réclamation ${esc(r.numero)} ${badge(LIB.rec, r.statut)}</h1>
-      <div class="muted">${esc(LIB.typeRec[r.type])}${r.type_beneficiaire ? ' · ' + esc(r.type_beneficiaire) : ''}${r.denomination ? ' · ' + esc(r.denomination) : ''}</div></div>${S.user.role === 'ADMIN' ? '<div id="reaff"></div>' : ''}</div>
+      <div class="muted">${esc(LIB.typeRec[r.type])}${r.type_beneficiaire ? ' · ' + esc(r.type_beneficiaire) : ''}${r.denomination ? ' · ' + esc(r.denomination) : ''}</div></div>${S.user.role === 'ADMIN' ? '<div id="reaff"></div>' : (S.user.role === 'TSI' && r.tsi_id === S.user.id && r.statut !== 'TRAITEE' ? '<button class="btn" id="transf">Transférer à un autre TSI</button>' : '')}</div>
     <div class="card"><div class="grid g2"><dl class="kv">
       <dt>Agent</dt><dd>${esc(r.agent_nom)}</dd><dt>Envoyée le</dt><dd>${fmtDate(r.date_creation, 1)}</dd>
       <dt>Localisation</dt><dd>${esc([r.commune, r.departement, r.region].filter(Boolean).join(', '))}</dd>
@@ -1139,6 +1232,7 @@ VIEWS.reclamation = async (el, id) => {
       <button class="btn" id="reaff-btn">Réaffecter</button></div>`;
     $('#reaff-btn').onclick = (e) => run(e.target, async () => { await api('reclamations.reaffecter', { id: r.id, tsi_id: $('#tsi-sel').value }); toast('Réclamation réaffectée.', 'ok'); route(); });
   }
+  if ($('#transf')) $('#transf').onclick = async () => { if (await transfererReclamations([r.id], `Transférer la réclamation ${r.numero}`)) location.hash = '#/a-traiter'; };
   if (S.user.role === 'AGENT') chargerNotifs();
 };
 
@@ -1414,7 +1508,7 @@ VIEWS.utilisateurs = async (el) => {
     columns: [{ key: 'nom_complet', label: 'Nom' }, { key: 'login', label: 'Identifiant' },
       { label: 'Rôle', render: (u) => esc(u.role === 'AGENT' ? LIB.typeAgent[u.type_agent] || 'Agent' : LIB.role[u.role]) },
       { key: 'nom_feuille', label: 'Feuille Excel' }, { key: 'zone', label: 'Zone' }, { key: 'telephone', label: 'Téléphone' },
-      { label: 'Actif', render: (u) => (u.actif === 'OUI' ? '<span class="badge vert">Oui</span>' : '<span class="badge rouge">Non</span>') + (u.doit_changer_mdp === 'OUI' ? ' <span class="badge orange" title="Mot de passe provisoire non encore changé">Mdp provisoire</span>' : '') },
+      { label: 'Actif', render: (u) => (u.actif === 'OUI' ? '<span class="badge vert">Oui</span>' : '<span class="badge rouge">Non</span>') + (u.role === 'TSI' && u.indisponible === 'OUI' ? ' <span class="badge orange">Indisponible</span>' : '') + (u.doit_changer_mdp === 'OUI' ? ' <span class="badge orange" title="Mot de passe provisoire non encore changé">Mdp provisoire</span>' : '') },
       { label: '', render: (u) => `<button class="btn sm" data-reset="${esc(u.id)}" title="Remettre le mot de passe à « ${esc(MDP_DEFAUT)} »">🔑 Réinitialiser</button>` }],
     onRowClick: (u) => formUser(u),
   });
@@ -1441,6 +1535,7 @@ VIEWS.utilisateurs = async (el) => {
         <div class="field"><label>Zone / commune</label><input type="text" id="u-zone" value="${esc(v.zone)}"></div>
         <div class="field"><label>Téléphone</label><input type="tel" id="u-tel" value="${esc(v.telephone)}"></div>
         ${u ? '' : `<div class="field"><label>Mot de passe provisoire</label><input type="text" id="u-pw" autocomplete="new-password" placeholder="par défaut : ${esc(MDP_DEFAUT)}"></div>`}
+        ${u && u.role === 'TSI' ? `<div class="field"><label>Disponibilité (TSI)</label><select id="u-indispo"><option value="" ${u.indisponible !== 'OUI' ? 'selected' : ''}>Disponible</option><option value="OUI" ${u.indisponible === 'OUI' ? 'selected' : ''}>Indisponible</option></select></div>` : ''}
         ${u ? `<div class="field"><label>Compte</label><select id="u-actif"><option value="OUI" ${v.actif === 'OUI' ? 'selected' : ''}>Actif</option><option value="" ${v.actif !== 'OUI' ? 'selected' : ''}>Désactivé</option></select></div>` : ''}
         </div>${u ? `<div class="card" style="padding:12px;margin:0 0 12px"><div class="btn-row" style="justify-content:space-between"><span>Mot de passe oublié ? Il sera remis à « <b>${esc(MDP_DEFAUT)}</b> ».</span>
           <button type="button" class="btn danger" id="u-reset">🔑 Réinitialiser le mot de passe</button></div></div>` : ''}<div class="alert info small">L'utilisateur devra changer son mot de passe à la première connexion.${u && u.role === 'TSI' ? ' Désactiver un TSI répartit ses réclamations ouvertes entre les autres TSI.' : ''}</div>`,
@@ -1454,7 +1549,7 @@ VIEWS.utilisateurs = async (el) => {
         type_agent: $('#u-type', m.el).value, nom_feuille: $('#u-feuille', m.el).value.trim(), zone: $('#u-zone', m.el).value.trim(),
         telephone: $('#u-tel', m.el).value.trim(), mot_de_passe: u ? '' : $('#u-pw', m.el).value.trim() };
       let r;
-      if (u) { p.id = u.id; p.actif = $('#u-actif', m.el).value; delete p.mot_de_passe; r = await api('utilisateurs.modifier', p); }
+      if (u) { p.id = u.id; p.actif = $('#u-actif', m.el).value; if ($('#u-indispo', m.el)) p.indisponible = $('#u-indispo', m.el).value; delete p.mot_de_passe; r = await api('utilisateurs.modifier', p); }
       else r = await api('utilisateurs.creer', p);
       m.close();
       toast('Utilisateur enregistré.' + (r.cartes_rattachees ? ` ${r.cartes_rattachees} carte(s) rattachée(s).` : '') + (r.reclamations_reparties ? ` ${r.reclamations_reparties} réclamation(s) réparties.` : ''), 'ok');
@@ -1469,6 +1564,35 @@ VIEWS.historique = async (el) => {
   dataTable($('#tbl'), { rows, columns: [{ label: 'Date', render: (r) => fmtDate(r.date, 1) }, { key: 'utilisateur_nom', label: 'Utilisateur' },
     { key: 'action', label: 'Action' }, { key: 'cible', label: 'Cible' }, { key: 'details', label: 'Détails' }] });
 };
+
+/* ===================== Installation comme application ===================== */
+const estInstallee = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+const estIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); S.installEvt = e; majBoutonsInstall(); });
+window.addEventListener('appinstalled', () => { S.installEvt = null; majBoutonsInstall(); toast('Application installée : retrouvez-la sur votre écran d\'accueil.', 'ok'); });
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+function majBoutonsInstall() { $$('.install-btn').forEach((b) => { b.style.display = estInstallee() ? 'none' : ''; }); }
+
+async function installerApplication() {
+  if (S.installEvt) {
+    S.installEvt.prompt();
+    const choix = await S.installEvt.userChoice.catch(() => ({}));
+    if (choix.outcome === 'accepted') S.installEvt = null;
+    majBoutonsInstall();
+    return;
+  }
+  const etapes = estIOS()
+    ? `<ol class="steps"><li>Ouvrez ce site dans <b>Safari</b>.</li><li>Touchez le bouton <b>Partager</b> <span class="kbd">⬆︎</span> en bas de l'écran.</li>
+        <li>Choisissez <b>« Sur l'écran d'accueil »</b>, puis <b>Ajouter</b>.</li></ol>`
+    : `<ol class="steps"><li><b>Téléphone Android (Chrome)</b> : touchez le menu <span class="kbd">⋮</span> en haut à droite, puis <b>« Installer l'application »</b> ou <b>« Ajouter à l'écran d'accueil »</b>.</li>
+        <li><b>Ordinateur (Chrome ou Edge)</b> : cliquez sur l'icône d'installation <span class="kbd">⊕</span> à droite de la barre d'adresse, ou menu <span class="kbd">⋮</span> > <b>« Installer SEN-CSU Cartes »</b>.</li></ol>`;
+  modal({ title: 'Installer l\'application SEN-CSU Cartes',
+    body: `<div style="display:flex;gap:14px;align-items:center;margin-bottom:12px"><img src="img/icon-192.png" alt="" style="width:64px;height:64px;border-radius:14px;box-shadow:var(--ombre)">
+      <div>L'application s'ouvrira en plein écran depuis une icône sur votre écran d'accueil, comme une application classique.</div></div>${etapes}`,
+    foot: '<button class="btn primary" data-close>J\'ai compris</button>' });
+}
 
 /* ===================== Démarrage ===================== */
 function start() {
