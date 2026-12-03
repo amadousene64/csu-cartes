@@ -1,6 +1,6 @@
 /* Service worker SEN-CSU : rend l'application installable et accélère le chargement.
    Les données (API Apps Script) ne sont JAMAIS mises en cache : elles viennent toujours du serveur. */
-const VERSION = 'sen-csu-v1';
+const VERSION = 'sen-csu-v3';
 const COQUILLE = ['/', '/index.html', '/app.js', '/styles.css', '/config.js', '/referentiel.js', '/manifest.json',
   '/img/logo-sen-csu.png', '/img/logo-sen-csu-carre.jpg', '/img/icon-192.png', '/img/favicon.png'];
 
