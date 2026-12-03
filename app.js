@@ -418,6 +418,8 @@ const ICONS = {
   card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
   find: '<circle cx="10" cy="7" r="4"/><path d="M3 21v-1a7 7 0 0 1 9.5-6.5"/><circle cx="17" cy="17" r="3"/><path d="m21 21-1.8-1.8"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/>',
   box: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
@@ -1020,39 +1022,43 @@ async function compresserImage(file, max = 900, q = 0.72) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-const photoInput = (key, label, requis) => `<div class="photo-box" style="margin-bottom:8px"><img alt="" data-preview="${key}" style="display:none">
-  <label class="btn sm">📷 ${esc(label)}${requis ? ' <span class="req">*</span>' : ''}<input type="file" accept="image/*" capture="environment" data-photo="${key}" hidden></label>
-  <span class="muted small" data-photo-info="${key}"></span></div>`;
+/** Tuile photo (aperçu intégré). Les attributs data-photo / data-preview / data-photo-info sont lus par le formulaire. */
+const photoInput = (key, label, requis, cls = '') => `<label class="ptile ${cls}"><input type="file" accept="image/*" capture="environment" data-photo="${key}" hidden>
+  <img alt="" data-preview="${key}" style="display:none"><span class="ptile-vide">${ic('camera', 26)}<span>${esc(label)}${requis ? ' <span class="req">*</span>' : ''}</span></span>
+  <span class="ptile-info" data-photo-info="${key}"></span></label>`;
 
-/** Bloc d'un bénéficiaire. estAdh : adhérent (« Lui même »). */
+/** Bloc d'un bénéficiaire, dans l'ordre de saisie : pièce d'identité (lue par OCR si CNI) → identité → contact → photo. */
 function blocBeneficiaire(id, { estAdh, parrainage, type }) {
   const existant = type === 'RETROUVE';
   const liens = estAdh ? ['Lui même'] : REF.liens.filter((l) => l !== 'Lui même');
   const pieces = REF.types_piece.filter((t) => t !== 'AUCUNE_PIÈCE' || !estAdh || parrainage);
-  return `<div class="grid g4">
-    <div class="field"><label>Lien avec l'adhérent <span class="req">*</span></label><select name="lien">${opts(liens, estAdh ? 'Lui même' : '', estAdh ? null : '—')}</select></div>
-    <div class="field"><label>Prénom(s) <span class="req">*</span></label><input type="text" name="prenom" maxlength="250" data-maj></div>
-    <div class="field"><label>Nom <span class="req">*</span></label><input type="text" name="nom" maxlength="250" data-maj></div>
-    <div class="field"><label>Sexe <span class="req">*</span></label><select name="sexe">${opts(REF.sexes)}</select></div>
-    <div class="field"><label>Date de naissance <span class="req">*</span></label><input type="date" name="date_naissance" max="${today()}"></div>
-    <div class="field"><label>Lieu de naissance <span class="req">*</span></label><input type="text" name="lieu_naissance" maxlength="250"></div>
-    <div class="field"><label>Téléphone ${existant ? '<span class="req">*</span>' : ''}</label><input type="tel" name="telephone" inputmode="numeric" maxlength="9" placeholder="771234567"></div>
-    <div class="field" data-wa style="display:none"><label>Ce numéro est-il sur WhatsApp ?</label><select name="whatsapp"><option value="">—</option><option>Oui</option></select></div>
-    <div class="field"><label>Type de pièce <span class="req">*</span></label><select name="type_piece">${opts(pieces)}</select></div>
-    <div class="field" data-num-piece><label>Numéro de la pièce <span class="req">*</span></label><input type="text" name="numero_piece" maxlength="20"></div>
-    ${existant && estAdh ? `<div class="field"><label>Code d'immatriculation</label><input type="text" name="code_immatriculation" maxlength="250"></div>
-      <div class="field"><label>Code famille</label><input type="text" name="code_famille" maxlength="250"></div>` : ''}
-  </div>
-  ${photoInput(id + ':photo', 'Photo du bénéficiaire', !existant)}
-  <div data-docs></div>`;
+  return `<section class="sous-bloc"><h4>${ic('card', 16)} Pièce d'identité</h4><div class="grid g3">
+      <div class="field"><label>Type de pièce <span class="req">*</span></label><select name="type_piece">${opts(pieces, estAdh ? 'CNI' : '')}</select></div>
+      <div class="field" data-num-piece><label>Numéro de la pièce <span class="req">*</span></label><input type="text" name="numero_piece" maxlength="20" autocomplete="off"></div></div>
+      <div data-docs></div></section>
+    <section class="sous-bloc"><h4>${ic('users', 16)} Identité</h4><div class="grid g3">
+      <div class="field"><label>Lien avec l'adhérent <span class="req">*</span></label><select name="lien">${opts(liens, estAdh ? 'Lui même' : '', estAdh ? null : '—')}</select></div>
+      <div class="field"><label>Prénom(s) <span class="req">*</span></label><input type="text" name="prenom" maxlength="250" data-maj autocomplete="off"></div>
+      <div class="field"><label>Nom <span class="req">*</span></label><input type="text" name="nom" maxlength="250" data-maj autocomplete="off"></div>
+      <div class="field"><label>Sexe <span class="req">*</span></label><select name="sexe">${opts(REF.sexes)}</select></div>
+      <div class="field"><label>Date de naissance <span class="req">*</span></label><input type="date" name="date_naissance" max="${today()}"></div>
+      <div class="field"><label>Lieu de naissance <span class="req">*</span></label><input type="text" name="lieu_naissance" maxlength="250" data-maj autocomplete="off"></div></div></section>
+    <section class="sous-bloc"><h4>${ic('bell', 16)} Contact${existant && estAdh ? ' et codes' : ''}</h4><div class="grid g3">
+      <div class="field"><label>Téléphone ${existant ? '<span class="req">*</span>' : ''}</label><input type="tel" name="telephone" inputmode="numeric" maxlength="9" placeholder="771234567"></div>
+      <div class="field" data-wa style="display:none"><label>Ce numéro est-il sur WhatsApp ?</label><select name="whatsapp"><option value="">—</option><option>Oui</option></select></div>
+      ${existant && estAdh ? `<div class="field"><label>Code d'immatriculation</label><input type="text" name="code_immatriculation" maxlength="250"></div>
+        <div class="field"><label>Code famille</label><input type="text" name="code_famille" maxlength="250"></div>` : ''}</div></section>
+    <section class="sous-bloc"><h4>${ic('camera', 16)} Photo du bénéficiaire${!existant ? ' <span class="req">*</span>' : ''}</h4>
+      <div class="ptiles">${photoInput(id + ':photo', 'Photo du visage', !existant, 'portrait')}</div></section>`;
 }
 
 VIEWS['nouvelle-reclamation'] = async (el) => {
   let type = '';
   const photos = {};
+  const cniFichiers = {}; // id de personne -> { recto, verso } (fichiers d'origine, pour l'OCR)
   let n = 0;
   const regions = (CFG.REGIONS_ACTIVES && CFG.REGIONS_ACTIVES.length) ? CFG.REGIONS_ACTIVES : Object.keys(REF.departements_par_region).sort();
-  el.innerHTML = `<div class="page-head"><div><h1>Nouvelle réclamation</h1><div class="muted">Mêmes champs et mêmes règles que les formulaires Kobo.</div></div></div>
+  el.innerHTML = `<div class="page-head"><div><h1>Nouvelle réclamation</h1><div class="muted">Mêmes champs et mêmes règles que les formulaires Kobo. Avec une CNI, photographiez le recto et le verso : les informations sont lues automatiquement.</div></div></div>
     <div class="choice-grid" style="margin-bottom:16px">
       <button class="choice" data-type="NON_RETROUVE"><h3>Formulaire 1 – Adhérent non retrouvé</h3><div class="muted">« Importation bénéficiaires SEN-CSU » : l'adhérent et/ou ses personnes à charge ne figurent pas dans les cartes produites. Photo obligatoire pour chaque bénéficiaire.</div></button>
       <button class="choice" data-type="RETROUVE"><h3>Formulaire 2 – Adhérent existant</h3><div class="muted">« Réclamation (adhérent existant) » : l'adhérent a reçu sa carte, mais des personnes à charge n'ont pas été retrouvées. Téléphone obligatoire.</div></button>
@@ -1064,21 +1070,21 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
   function renderForm() {
     n = 0; Object.keys(photos).forEach((k) => delete photos[k]);
     const typesBenef = REF.types_beneficiaire.filter((t) => type === 'NON_RETROUVE' || !/^Parrainage_/.test(t));
-    $('#form').innerHTML = `<form id="rf" novalidate>
-      <div class="card"><h2>Informations d'adhésion</h2><div class="grid g3">
+    $('#form').innerHTML = `<form id="rf" class="form-etapes" novalidate>
+      ${type === 'RETROUVE' ? `<div class="card" id="recherche"><h2>Retrouver l'adhérent</h2>
+        <p class="muted small" style="margin-top:0">Recherchez sa carte par code d'immatriculation : ses informations seront reportées dans le formulaire.</p>
+        <div class="toolbar"><div class="field grow"><label>Code d'immatriculation de l'adhérent</label><input type="text" id="code-rech" placeholder="Code figurant sur sa carte"></div>
+        <button type="button" class="btn" id="btn-rech">${ic('search', 18)}<span>Rechercher</span></button></div><div id="rech-res"></div></div>` : ''}
+      <div class="card"><h2>Adhésion et localisation</h2><div class="grid g3">
         <div class="field"><label>Date d'adhésion</label><input type="date" value="${today()}" disabled></div>
         <div class="field"><label>Type de bénéficiaires <span class="req">*</span></label><select name="type_beneficiaire">${opts(typesBenef, 'Adhesion Familiale', null)}</select></div>
-        <div class="field" id="denom" style="display:none"><label id="denom-l">Dénomination <span class="req">*</span></label><input type="text" name="denomination" maxlength="250"></div></div></div>
-      <div class="card"><h2>Localisation de l'adhérent</h2><div class="grid g3">
+        <div class="field" id="denom" style="display:none"><label id="denom-l">Dénomination <span class="req">*</span></label><input type="text" name="denomination" maxlength="250"></div>
         <div class="field"><label>Région de résidence <span class="req">*</span></label><select name="region">${opts(regions, regions.length === 1 ? regions[0] : '')}</select></div>
         <div class="field"><label>Département <span class="req">*</span></label><select name="departement"></select></div>
         <div class="field"><label>Commune <span class="req">*</span></label><select name="commune"></select></div></div></div>
-      ${type === 'RETROUVE' ? `<div class="card" id="recherche"><h2>Retrouver l'adhérent</h2>
-        <div class="toolbar"><div class="field grow"><label>Code d'immatriculation de l'adhérent</label><input type="text" id="code-rech" placeholder="Code figurant sur sa carte"></div>
-        <button type="button" class="btn" id="btn-rech">Rechercher dans les cartes produites</button></div><div id="rech-res"></div></div>` : ''}
-      <div class="card"><div class="page-head" style="margin-bottom:8px"><h2 style="margin:0" id="titre-benef"></h2>
-        <button type="button" class="btn" id="add-b"></button></div><div id="benefs"></div></div>
-      <div class="card"><h2>Paiement des frais d'adhésion et des cotisations</h2>
+      <div class="card"><h2 id="titre-benef"></h2><div id="benefs"></div>
+        <button type="button" class="btn add-b" id="add-b"></button></div>
+      <div class="card"><h2>Paiement</h2>
         <div class="alert info small" id="nb-benef"></div><div class="grid g4">
         <div class="field"><label>Droit d'adhésion payé ? <span class="req">*</span></label><select name="paiement_adhesion">${opts(['Oui'], 'Oui')}</select></div>
         <div class="field"><label>Date de paiement de l'adhésion <span class="req">*</span></label><input type="date" name="date_paiement_adhesion" value="${today()}" max="${today()}"></div>
@@ -1088,8 +1094,8 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
         <div class="field"><label>Date de cotisation <span class="req">*</span></label><input type="date" name="date_cotisation" value="${today()}"></div>
         <div class="field"><label>Durée de la cotisation</label><input type="text" value="Annuelle" disabled></div>
         <div class="field"><label>Type de pièce (cotisation) <span class="req">*</span></label><select name="type_piece_cotisation">${opts(REF.types_piece_paiement, 'REÇU')}</select></div></div>
-        ${photoInput('recu', 'Photo du reçu de paiement', false)}</div>
-      <div class="card"><div class="field"><label>Observation (facultatif)</label><textarea name="observation"></textarea></div>
+        <div class="ptiles" style="margin-top:8px">${photoInput('recu', 'Photo du reçu de paiement', false, 'doc')}</div></div>
+      <div class="card"><h2>Envoi</h2><div class="field"><label>Observation (facultatif)</label><textarea name="observation"></textarea></div>
         <div id="ferr"></div><div id="fpg"></div><button type="submit" class="btn primary">Envoyer la réclamation</button></div></form>`;
     const f = $('#rf');
     const majDeps = () => {
@@ -1106,21 +1112,28 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
 
     f.addEventListener('input', (e) => {
       if (e.target.matches('[data-maj]')) { const p = e.target.selectionStart; e.target.value = e.target.value.toUpperCase(); e.target.setSelectionRange(p, p); }
+      if (e.target.classList.contains('ocr')) e.target.classList.remove('ocr');
       if (e.target.name === 'telephone') { e.target.value = e.target.value.replace(/\D/g, ''); const wa = $('[data-wa]', e.target.closest('[data-person]')); wa.style.display = e.target.value ? '' : 'none'; }
     });
     f.addEventListener('change', async (e) => {
       if (e.target.name === 'type_piece') majDocs(e.target.closest('[data-person]'));
+      if (e.target.matches('select.ocr')) e.target.classList.remove('ocr');
       const inp = e.target.closest('[data-photo]');
       if (!inp || !inp.files[0]) return;
-      const key = inp.dataset.photo;
+      const key = inp.dataset.photo, fichier = inp.files[0];
       try {
-        const p = await compresserImage(inp.files[0], key.endsWith(':photo') ? 900 : 1400, key.endsWith(':photo') ? 0.72 : 0.75);
+        const p = await compresserImage(fichier, key.endsWith(':photo') ? 900 : 1400, key.endsWith(':photo') ? 0.72 : 0.75);
         photos[key] = p;
         const img = $(`[data-preview="${CSS.escape(key)}"]`); img.src = p.preview; img.style.display = '';
-        $(`[data-photo-info="${CSS.escape(key)}"]`).textContent = `${p.taille} Ko`;
-      } catch (err) { toast(err.message, 'err'); }
+        img.closest('.ptile').classList.add('rempli');
+        $(`[data-photo-info="${CSS.escape(key)}"]`).textContent = `${p.taille} Ko · changer`;
+      } catch (err) { toast(err.message, 'err'); return; }
+      const m = key.match(/^(b\d+):cni_(recto|verso)$/);
+      if (m) { (cniFichiers[m[1]] = cniFichiers[m[1]] || {})[m[2]] = fichier; lireCni(inp.closest('[data-person]')); }
     });
     f.addEventListener('click', (e) => {
+      const relire = e.target.closest('[data-relire]');
+      if (relire) { lireCni(relire.closest('[data-person]')); return; }
       const del = e.target.closest('[data-del]');
       if (del) { const id = del.dataset.del; Object.keys(photos).forEach((k) => { if (k.startsWith(id + ':')) delete photos[k]; }); $(`[data-person="${id}"]`).remove(); renumeroter(); }
     });
@@ -1131,7 +1144,7 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
     const p = /^Parrainage_/.test(tb);
     $('#denom').style.display = p ? '' : 'none';
     $('#denom-l').innerHTML = (/Daara/.test(tb) ? 'Dénomination du Daara' : 'Dénomination de l\'école') + ' <span class="req">*</span>';
-    $('#titre-benef').textContent = p ? 'Bénéficiaires parrainés (chacun enregistré comme adhérent « Lui même »)' : type === 'RETROUVE' ? 'Bénéficiaires : l\'adhérent (carte reçue) puis ses personnes à charge non retrouvées' : 'Bénéficiaires : l\'adhérent puis ses personnes à charge';
+    $('#titre-benef').innerHTML = p ? 'Bénéficiaires parrainés <span class="muted small">(chacun enregistré comme adhérent « Lui même »)</span>' : type === 'RETROUVE' ? 'Bénéficiaires <span class="muted small">– l\'adhérent (carte reçue) puis ses personnes à charge non retrouvées</span>' : 'Bénéficiaires <span class="muted small">– l\'adhérent puis ses personnes à charge</span>';
     $('#add-b').textContent = p ? '+ Ajouter un bénéficiaire' : '+ Ajouter une personne à charge';
   }
   function reconstruire() {
@@ -1149,6 +1162,7 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
     $('#benefs').insertAdjacentHTML('beforeend', `<div class="person ${estAdh ? 'adh' : 'pac'}" data-person="${id}" data-adh="${estAdh ? 1 : 0}">
       <div class="person-head"><b data-num></b>${premier ? '' : `<button type="button" class="btn sm danger" data-del="${id}">Retirer</button>`}</div>
       ${blocBeneficiaire(id, { estAdh, parrainage: parrainage(), type })}</div>`);
+    majDocs($(`[data-person="${id}"]`));
     renumeroter();
   }
   function renumeroter() {
@@ -1161,10 +1175,73 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
   function majDocs(bloc) {
     const id = bloc.dataset.person;
     const tp = $('[name=type_piece]', bloc).value;
+    $('[data-docs]', bloc).dataset.tp = tp;
     $('[data-num-piece]', bloc).style.display = tp === 'AUCUNE_PIÈCE' ? 'none' : '';
     Object.keys(photos).forEach((k) => { if (k.startsWith(id + ':') && !k.endsWith(':photo')) delete photos[k]; });
-    $('[data-docs]', bloc).innerHTML = (DOCS_PIECE[tp] || []).map(([k, l]) => photoInput(`${id}:${k}`, l, false)).join('');
+    delete cniFichiers[id];
+    const tuiles = (DOCS_PIECE[tp] || []).map(([k, l]) => photoInput(`${id}:${k}`, l.replace(/^Photo (du |de la |de l')/, (m) => m.charAt(0).toUpperCase() + m.slice(1)), false, 'doc')).join('');
+    $('[data-docs]', bloc).innerHTML = tuiles ? `<div class="ptiles">${tuiles}</div>${tp === 'CNI' ? `<div class="ocr-etat" data-ocr>${ic('scan', 18)}<span>Photographiez le <b>recto</b> et le <b>verso</b> (carte à plat, sans reflet) : nom, prénoms, sexe, date et lieu de naissance et numéro seront remplis automatiquement.</span></div>` : ''}` : '';
   }
+  /* ----- Lecture automatique de la CNI ----- */
+  async function lireCni(bloc) {
+    const id = bloc.dataset.person, f = cniFichiers[id] || {};
+    const zone = $('[data-ocr]', bloc);
+    if (!zone || (!f.recto && !f.verso)) return;
+    if (!window.OcrCni) { zone.innerHTML = `${ic('scan', 18)}<span>Lecture automatique indisponible : complétez les champs à la main.</span>`; return; }
+    const jeton = (f.jeton = (f.jeton || 0) + 1);
+    zone.className = 'ocr-etat en-cours';
+    zone.innerHTML = `<div class="ocr-ligne">${ic('scan', 18)}<span data-ocr-txt>Lecture de la carte…</span></div><div class="progress"><div data-ocr-pg style="width:0"></div></div>`;
+    try {
+      const r = await OcrCni.lire(f.recto, f.verso, ({ etape, pct }) => {
+        if (jeton !== f.jeton || !zone.isConnected) return;
+        const t = $('[data-ocr-txt]', zone), p = $('[data-ocr-pg]', zone);
+        if (t) t.textContent = etape; if (p) p.style.width = pct + '%';
+      });
+      if (jeton !== f.jeton || !zone.isConnected) return;
+      const valeurs = { prenom: r.prenom, nom: r.nom, sexe: r.sexe, date_naissance: r.date_naissance && r.date_naissance <= today() ? r.date_naissance : '',
+        lieu_naissance: r.lieu_naissance, numero_piece: (r.nin || r.numero_document || '').slice(0, 20) };
+      const libs = { prenom: 'prénom(s)', nom: 'nom', sexe: 'sexe', date_naissance: 'date de naissance', lieu_naissance: 'lieu de naissance', numero_piece: 'n° de pièce' };
+      const remplis = [], ignores = [];
+      Object.entries(valeurs).forEach(([k, v]) => {
+        const i = $(`[name="${k}"]`, bloc);
+        if (!v || !i) return;
+        if (i.tagName === 'SELECT' && ![...i.options].some((o) => o.value === v)) return;
+        // on ne remplace jamais une saisie de l'agent ; seulement un champ vide ou déjà rempli par la lecture
+        if (i.value && !i.classList.contains('ocr')) { if (norm(i.value) !== norm(v)) ignores.push(libs[k]); return; }
+        i.value = v; i.classList.add('ocr'); remplis.push(libs[k]);
+      });
+      let commune = '';
+      if (r.adresse && bloc === $('#benefs [data-person]')) commune = communeDepuisAdresse(r.adresse);
+      const manquants = Object.keys(libs).filter((k) => { const i = $(`[name="${k}"]`, bloc); return i && !i.value; }).map((k) => libs[k]);
+      zone.className = 'ocr-etat ' + (remplis.length ? 'ok' : 'warn');
+      zone.innerHTML = remplis.length
+        ? `<div class="ocr-ligne">${ic('scan', 18)}<span><b>Carte lue</b>${r.mrz_ok ? ' (zone codée vérifiée)' : ''} : ${remplis.join(', ')}${commune ? `, commune <b>${esc(commune)}</b>` : ''}. Vérifiez les champs surlignés.</span></div>
+           ${manquants.length ? `<div class="small">À compléter : ${manquants.join(', ')}.</div>` : ''}${ignores.length ? `<div class="small">Différent de votre saisie (conservée) : ${ignores.join(', ')}.</div>` : ''}
+           <button type="button" class="btn sm" data-relire>Relire la carte</button>`
+        : `<div class="ocr-ligne">${ic('scan', 18)}<span>Rien n'a pu être lu. Reprenez les photos bien à plat, cadrées sur la carte, sans reflet ni flou${!f.verso ? ' (le <b>verso</b> donne les meilleurs résultats)' : ''} – ou saisissez les informations.</span></div><button type="button" class="btn sm" data-relire>Relire la carte</button>`;
+    } catch (e) {
+      if (jeton !== f.jeton) return;
+      zone.className = 'ocr-etat warn';
+      zone.innerHTML = `<div class="ocr-ligne">${ic('scan', 18)}<span>Lecture impossible : ${esc(e.message)} Saisissez les informations à la main.</span></div><button type="button" class="btn sm" data-relire>Réessayer</button>`;
+    }
+  }
+  function communeDepuisAdresse(adresse) {
+    const f = $('#rf'), a = ' ' + norm(adresse).replace(/[^a-z ]/g, ' ') + ' ';
+    if (f.elements.commune.value) return '';
+    const deps = REF.departements_par_region[f.elements.region.value] || [];
+    for (const d of deps) {
+      for (const c of (REF.communes_par_departement[d] || [])) {
+        const nc = norm(c).replace(/[^a-z ]/g, ' ').trim();
+        if (nc.length >= 3 && (a.includes(' ' + nc + ' ') || a.replace(/ /g, '').includes(nc.replace(/ /g, '')))) {
+          f.elements.departement.value = d; f.elements.departement.dispatchEvent(new Event('change'));
+          f.elements.commune.value = c; f.elements.commune.classList.add('ocr');
+          return c;
+        }
+      }
+    }
+    return '';
+  }
+
   function remplir(bloc, v, garderLien) {
     Object.entries(v).forEach(([k, val]) => {
       const i = $(`[name="${k}"]`, bloc);
@@ -1173,7 +1250,8 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
       i.value = val;
     });
     $('[data-wa]', bloc).style.display = $('[name=telephone]', bloc).value ? '' : 'none';
-    majDocs(bloc);
+    // ne réinitialise les photos de pièce que si le type de pièce a changé
+    if ($('[data-docs]', bloc).dataset.tp !== $('[name=type_piece]', bloc).value) majDocs(bloc);
   }
   function lirePersonne(bloc) {
     const o = {};
