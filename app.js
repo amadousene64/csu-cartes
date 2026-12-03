@@ -144,15 +144,16 @@ function dataTable(el, opts) {
     const m = $('.select-all-m input', el); if (m) m.checked = allSel;
     const mLab = $('.select-all-m', el); if (mLab) mLab.style.visibility = fc.length ? '' : 'hidden';
     $('[data-count]', el).textContent = `${nf(f.length)} ligne(s)` + (f.length > st.limit ? ` – ${nf(st.limit)} affichées, affinez la recherche` : '');
-    $('[data-wrap]', el).innerHTML = `<table><thead><tr>
+    $('[data-wrap]', el).innerHTML = `<table class="${opts.item ? 'avec-item' : ''}"><thead><tr>
       ${opts.selectable ? `<th class="cb"><input type="checkbox" data-all ${allSel ? 'checked' : ''} title="Tout cocher (${f.length})"></th>` : ''}
       ${colonnes.map((c) => `<th>${esc(c.label)}</th>`).join('')}</tr></thead><tbody>
       ${shown.length ? shown.map((r) => `<tr data-id="${esc(r.id)}" class="${st.sel.has(r.id) ? 'selected' : ''} ${opts.onRowClick ? 'clickable' : ''}">
         ${opts.selectable ? `<td class="cb">${cochable(r) ? `<input type="checkbox" data-id="${esc(r.id)}" ${st.sel.has(r.id) ? 'checked' : ''} aria-label="Sélectionner">` : `<span class="cb-off" title="${esc(opts.raisonNonCochable || 'Action impossible')}">–</span>`}</td>` : ''}
-        ${colonnes.map((c) => `<td data-label="${esc(c.label)}">${c.render ? c.render(r) : esc(r[c.key] ?? '')}</td>`).join('')}</tr>`).join('')
+        ${colonnes.map((c) => `<td data-label="${esc(c.label)}">${c.render ? c.render(r) : esc(r[c.key] ?? '')}</td>`).join('')}${opts.item ? `<td class="m-item">${opts.item(r)}</td>` : ''}</tr>`).join('')
         : `<tr><td colspan="99" class="empty">${esc(opts.emptyText || 'Aucune donnée')}</td></tr>`}
       </tbody></table>`;
     renderBar();
+    observerPhotos(el);
   }
   $('input[type=search]', el).addEventListener('input', (e) => { st.q = e.target.value; render(); });
   const allM = $('.select-all-m input', el);
@@ -191,24 +192,168 @@ const carteExportRow = (c) => ({
   'Date remise bénéficiaire': fmtDate(c.date_remise_benef), 'Observation': c.observation,
 });
 
+/* ---------- Cartes : photos, vignettes et fiche bénéficiaire ---------- */
+const initiales = (n) => String(n || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((x) => x[0]).join('').toUpperCase() || '?';
+S.photos = {}; // id de carte -> image (data URL) ; '' = pas de photo
+const attentePhotos = new Set();
+let minuteurPhotos = null;
+const obsPhotos = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
+  entries.forEach((e) => { if (e.isIntersecting) { obsPhotos.unobserve(e.target); demanderPhoto(e.target.dataset.photoCarte); } });
+}, { rootMargin: '300px' }) : null;
+function demanderPhoto(id) {
+  if (id in S.photos) { appliquerPhotos(); return; }
+  attentePhotos.add(id); clearTimeout(minuteurPhotos); minuteurPhotos = setTimeout(chargerPhotosEnAttente, 120);
+}
+async function chargerPhotosEnAttente() {
+  const ids = [...attentePhotos].filter((id) => !(id in S.photos)); attentePhotos.clear();
+  for (let i = 0; i < ids.length; i += 25) {
+    const lot = ids.slice(i, i + 25);
+    try { const r = await api('cartes.photos', { ids: lot }); lot.forEach((id) => { S.photos[id] = r[id] || ''; }); }
+    catch (e) { lot.forEach((id) => { S.photos[id] = ''; }); }
+    appliquerPhotos();
+  }
+}
+function appliquerPhotos(root = document) {
+  $$('[data-photo-carte]', root).forEach((e) => {
+    const d = S.photos[e.dataset.photoCarte];
+    if (d && !e.querySelector('img')) { e.innerHTML = `<img src="${d}" alt="Photo du bénéficiaire">`; e.classList.add('a-photo'); }
+  });
+}
+function observerPhotos(root) {
+  $$('[data-photo-carte]', root).forEach((e) => {
+    if (e.dataset.obs) return; e.dataset.obs = '1';
+    const id = e.dataset.photoCarte;
+    if (id in S.photos || !obsPhotos) demanderPhoto(id); else obsPhotos.observe(e);
+  });
+  appliquerPhotos(root);
+}
+const vignette = (r, cls = '') => `<span class="ph ${cls}" ${r.photo_id ? `data-photo-carte="${esc(r.id)}"` : ''}>${r.photo_id && S.photos[r.id]
+  ? `<img src="${S.photos[r.id]}" alt="Photo du bénéficiaire">` : `<span class="ph-ini">${esc(initiales(r.nom_complet))}</span>`}</span>`;
+function etiquettesCarte(r) {
+  return badge(LIB.carte, r.statut)
+    + (r.archivee === 'OUI' ? ' <span class="badge gris" title="Carte archivée">Archivée</span>' : '')
+    + (r.remise_directe === 'OUI' ? ' <span class="badge vert">Remise directe</span>' : '')
+    + (r.inconnu === 'OUI' ? ` <span class="badge jaune">${r.attribue_par && !String(r.attribue_par).startsWith('Réclamation') ? 'Inconnu identifiée' : 'Inconnu'}</span>` : '')
+    + (r.attribue_par && String(r.attribue_par).startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : '');
+}
+/** Présentation commune d'une carte (listes sur téléphone, fenêtres de remise). */
+const carteItem = (r, sous = '') => `<div class="ci">${vignette(r)}<div class="ci-main">
+  <div class="ci-nom">${esc(r.nom_complet || '—')}</div>
+  <div class="ci-code">${esc(r.code_immatriculation || r.numero_carte || '')}${r.qualite ? ` · ${esc(r.qualite)}` : ''}</div>
+  <div class="ci-tags">${etiquettesCarte(r)}${r.commune ? ` <span class="chip">${esc(r.commune)}</span>` : ''}</div>
+  ${sous ? `<div class="ci-sous">${sous}</div>` : ''}</div></div>`;
+const listeCartes = (rows, max = 30) => `<div class="ci-liste">${rows.slice(0, max).map((r) => carteItem(r)).join('')}</div>${rows.length > max ? `<div class="muted small" style="margin-top:6px">… et ${rows.length - max} autre(s)</div>` : ''}`;
+
+const champDonnees = (d, ...noms) => { const k = Object.keys(d || {}).find((x) => noms.includes(norm(x))); return k ? String(d[k]).trim() : ''; };
+function isoNaissance(dn) {
+  const s = String(dn || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  return m ? `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` : '';
+}
+function naissanceAff(dn) {
+  const iso = isoNaissance(dn);
+  if (!iso) return esc(dn || '');
+  const age = Math.floor((Date.now() - new Date(iso)) / 31557600000);
+  return `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}${age >= 0 && age < 130 ? ` <span class="muted">(${age} ans)</span>` : ''}`;
+}
+
 async function detailCarte(id) {
-  const m = modal({ title: 'Détail de la carte', body: loading(), wide: true });
+  const m = modal({ title: 'Fiche bénéficiaire', body: loading(), wide: true });
   try {
     const c = await api('cartes.detail', { id });
-    const extra = Object.entries(c.donnees || {}).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-    $('.modal-body', m.el).innerHTML = `
-      <div class="grid g2"><dl class="kv">
-        <dt>N° carte</dt><dd>${esc(c.numero_carte || '—')}</dd><dt>Code immatriculation</dt><dd>${esc(c.code_immatriculation || '—')}</dd>
-        ${c.code_famille ? `<dt>Code famille</dt><dd>${esc(c.code_famille)}</dd>` : ''}<dt>Bénéficiaire</dt><dd>${esc(c.nom_complet)}</dd>
-        <dt>Statut</dt><dd>${badge(LIB.carte, c.statut)}</dd><dt>Agent</dt><dd>${esc(c.agent_nom || '—')}</dd>
-        <dt>Feuille d'origine</dt><dd>${esc(c.agent_feuille)}</dd>${c.attribue_par ? `<dt>Auto-attribuée</dt><dd>par ${esc(c.attribue_par)} le ${fmtDate(c.date_attribution, 1)}</dd>` : ''}
-      </dl><dl class="kv">
-        <dt>Produite le</dt><dd>${fmtDate(c.date_production, 1)}</dd>
-        <dt>Remise à l'agent</dt><dd>${c.date_remise_agent ? fmtDate(c.date_remise_agent, 1) + ' par ' + esc(c.remis_agent_par) : '—'}</dd>
-        <dt>Remise au bénéficiaire</dt><dd>${c.date_remise_benef ? fmtDate(c.date_remise_benef) + ' par ' + esc(c.remis_benef_par) : '—'}</dd>
-        <dt>Observation</dt><dd>${esc(c.observation || '—')}</dd></dl></div>
-      <h3 style="margin-top:18px">Données du fichier de production</h3><dl class="kv">${extra || '<dd class="muted">—</dd>'}</dl>`;
+    const d = c.donnees || {};
+    const ligne = (lib, val) => (val ? `<div class="fl"><span>${lib}</span><b>${val}</b></div>` : '');
+    const tel = String(c.telephone || '').replace(/\D/g, '');
+    const sexe = { M: 'Masculin', F: 'Féminin', MASCULIN: 'Masculin', FEMININ: 'Féminin' }[String(c.sexe || '').toUpperCase()] || c.sexe;
+    const identite = ligne('Sexe', esc(sexe)) + ligne('Date de naissance', naissanceAff(c.date_naissance))
+      + ligne('Téléphone', tel ? `<a href="tel:${esc(tel)}">${esc(tel.replace(/(\d{2})(\d{3})(\d{2})(\d{2})/, '$1 $2 $3 $4'))}</a>` : '')
+      + ligne('CNI / pièce', esc(champDonnees(d, 'cni', 'numero piece', 'n cni', 'numero cni', 'numeropiece')))
+      + ligne('Qualité', esc(c.qualite)) + ligne('Famille (N° adhésion)', esc(c.code_famille))
+      + ligne('Type', esc(champDonnees(d, 'type beneficiaire', 'typebeneficiaire')));
+    const lieu = ligne('Commune', esc(c.commune || champDonnees(d, 'commune'))) + ligne('Département', esc(champDonnees(d, 'departement')))
+      + ligne('Région', esc(champDonnees(d, 'region'))) + ligne('Adresse', esc(champDonnees(d, 'adresse')));
+    const etape = (fait, titre, quand, qui, extra = '') => `<li class="${fait ? 'fait' : ''}"><span class="pt"></span><div><b>${titre}</b>
+      <div class="muted small">${fait ? [quand, qui].filter(Boolean).join(' · ') : 'En attente'}</div>${extra}</div></li>`;
+    const etapes = [etape(true, 'Carte produite', fmtDate(c.date_production, 1), c.agent_feuille ? `feuille « ${esc(c.agent_feuille)} »` : '')];
+    if (c.inconnu === 'OUI' && c.attribue_par) etapes.push(etape(true, 'Bénéficiaire identifié', fmtDate(c.date_attribution, 1), 'par ' + esc(c.attribue_par)));
+    if (c.remise_directe === 'OUI') {
+      etapes.push(etape(true, 'Remise directe au bénéficiaire (Service Régional)', fmtDate(c.date_remise_benef, 1), 'par ' + esc(c.remis_benef_par), c.observation ? `<div class="small">${esc(c.observation)}</div>` : ''));
+    } else {
+      etapes.push(etape(!!c.date_remise_agent, `Remise à l'agent${c.agent_nom ? ' ' + esc(c.agent_nom) : ''}`, fmtDate(c.date_remise_agent, 1), c.remis_agent_par ? 'par ' + esc(c.remis_agent_par) : ''));
+      etapes.push(etape(!!c.date_remise_benef, 'Remise au bénéficiaire', fmtDate(c.date_remise_benef), c.remis_benef_par ? 'par ' + esc(c.remis_benef_par) : '', c.observation ? `<div class="small">${esc(c.observation)}</div>` : ''));
+    }
+    if (c.archivee === 'OUI') etapes.push(etape(true, 'Carte archivée', fmtDate(c.date_archivage, 1), c.archive_par ? 'par ' + esc(c.archive_par) : ''));
+    const autres = Object.entries(d).filter(([, v]) => String(v).trim());
+    $('.modal-body', m.el).innerHTML = `<div class="fiche">
+      <div class="fiche-tete">${vignette(c, 'xl')}<div class="fiche-titre"><h2>${esc(c.nom_complet || '—')}</h2>
+        <div class="ci-code">${esc(c.code_immatriculation || '')}${c.numero_carte ? ' · carte ' + esc(c.numero_carte) : ''}</div>
+        <div class="ci-tags">${etiquettesCarte(c)}</div>
+        <div class="muted small">${c.agent_nom ? 'Agent : <b>' + esc(c.agent_nom) + '</b>' : 'Aucun agent'}</div></div></div>
+      <div class="fiche-grille">
+        ${identite ? `<section class="fiche-bloc"><h3>Bénéficiaire</h3>${identite}</section>` : ''}
+        ${lieu ? `<section class="fiche-bloc"><h3>Localisation</h3>${lieu}</section>` : ''}
+        <section class="fiche-bloc fiche-large"><h3>Parcours de la carte</h3><ol class="frise">${etapes.join('')}</ol></section>
+      </div>
+      ${autres.length ? `<details class="fiche-plus"><summary>Toutes les données du fichier de production (${autres.length})</summary>
+        <div class="fiche-bloc">${autres.map(([k, v]) => ligne(esc(k), esc(v))).join('')}</div></details>` : ''}</div>`;
+    observerPhotos(m.el);
+    const ph = $('.ph.xl', m.el);
+    if (ph) ph.onclick = () => { const img = ph.querySelector('img'); if (img) modal({ title: c.nom_complet, body: `<img src="${img.src}" alt="" style="width:100%;border-radius:12px">` }); };
   } catch (e) { $('.modal-body', m.el).innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+}
+
+/* ---------- Photos : import (administrateur) ---------- */
+async function lireFichiersPhotos(fichiers) {
+  const out = [];
+  for (const f of fichiers) {
+    if (/\.zip$/i.test(f.name)) {
+      const zip = await JSZip.loadAsync(f);
+      for (const nom of Object.keys(zip.files)) {
+        const e = zip.files[nom];
+        if (!e.dir && /\.(jpe?g|png|webp)$/i.test(nom) && !nom.includes('__MACOSX')) out.push({ nom: nom.split('/').pop(), blob: await e.async('blob') });
+      }
+    } else if (/^image\//.test(f.type) || /\.(jpe?g|png|webp)$/i.test(f.name)) out.push({ nom: f.name, blob: f });
+  }
+  return out;
+}
+function sectionPhotos(conteneur) {
+  conteneur.innerHTML = `<div class="card" id="photos-card"><h2>Photos des bénéficiaires</h2>
+    <p class="muted">Chaque photo doit être nommée par le <b>code d'immatriculation</b> du bénéficiaire (ex. <code>T4073D6501.jpg</code>), comme dans la colonne « Photo » du fichier de production. Les photos sont réduites avant l'envoi et rangées dans un dossier Drive privé.</p>
+    <div id="ph-etat" class="muted small" style="margin-bottom:10px"></div>
+    <div class="btn-row"><label class="btn primary">${ic('upload', 18)}<span>Choisir des photos ou un ZIP</span><input type="file" id="ph-files" accept="image/*,.zip" multiple hidden></label>
+      <label class="btn hide-mobile">${ic('upload', 18)}<span>Choisir un dossier</span><input type="file" id="ph-dir" webkitdirectory multiple hidden></label></div>
+    <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="ph-rempl"> Remplacer les photos déjà présentes</label>
+    <div id="ph-res" style="margin-top:12px"></div></div>`;
+  const etat = () => api('cartes.etatPhotos').then((e) => { $('#ph-etat').innerHTML = `${nf(e.avec)} carte(s) avec photo · <b>${nf(e.sans)}</b> sans photo`; }).catch(() => {});
+  etat();
+  const lancer = async (input) => {
+    const res = $('#ph-res');
+    try {
+      res.innerHTML = loading('Lecture des fichiers…');
+      const photos = await lireFichiersPhotos([...input.files]);
+      input.value = '';
+      if (!photos.length) { res.innerHTML = '<div class="alert warn">Aucune image trouvée (formats acceptés : JPG, PNG, WEBP, ou un ZIP qui en contient).</div>'; return; }
+      let associees = 0; const sans = [], deja = [];
+      for (let i = 0; i < photos.length; i += 10) {
+        res.innerHTML = `<div class="muted">Envoi des photos ${Math.min(i + 10, photos.length)} / ${photos.length}…</div><div class="progress"><div style="width:${Math.round((i / photos.length) * 100)}%"></div></div>`;
+        const lot = [];
+        for (const p of photos.slice(i, i + 10)) {
+          try { const c = await compresserImage(p.blob, 320, 0.78); lot.push({ nom: p.nom, base64: c.base64, mime: 'image/jpeg' }); }
+          catch (e) { sans.push(p.nom + ' (image illisible)'); }
+        }
+        const r = await api('cartes.importerPhotos', { photos: lot, remplacer: $('#ph-rempl').checked });
+        associees += r.associees; sans.push(...r.sans_carte); deja.push(...r.deja_photo);
+      }
+      Object.keys(S.photos).forEach((k) => { if (!S.photos[k]) delete S.photos[k]; });
+      res.innerHTML = `<div class="alert ok"><b>${nf(associees)}</b> photo(s) associée(s) à leur carte.</div>
+        ${deja.length ? `<div class="alert info small">${nf(deja.length)} carte(s) avaient déjà une photo (non remplacée). Cochez « Remplacer » pour les mettre à jour.</div>` : ''}
+        ${sans.length ? `<div class="alert warn small"><b>${nf(sans.length)}</b> photo(s) sans carte correspondante : ${sans.slice(0, 15).map(esc).join(', ')}${sans.length > 15 ? '…' : ''}.<br>Le nom du fichier doit être le code d'immatriculation, et la carte doit déjà être importée.</div>` : ''}`;
+      etat();
+    } catch (e) { res.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+  };
+  $('#ph-files').onchange = (e) => lancer(e.target);
+  $('#ph-dir').onchange = (e) => lancer(e.target);
 }
 
 /* ===================== Authentification ===================== */
@@ -271,6 +416,7 @@ function changerMotDePasse(force) {
 const ICONS = {
   home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
+  find: '<circle cx="10" cy="7" r="4"/><path d="M3 21v-1a7 7 0 0 1 9.5-6.5"/><circle cx="17" cy="17" r="3"/><path d="m21 21-1.8-1.8"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z"/>',
@@ -292,13 +438,13 @@ const ic = (name, size = 22) => `<svg class="ic" viewBox="0 0 24 24" width="${si
 
 /* [route, libellé, icône, libellé court (barre du bas sur téléphone)] */
 const MENUS = {
-  AGENT: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'], ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'],
+  AGENT: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'],
     ['nouvelle-reclamation', 'Nouvelle réclamation', 'edit', 'Réclamer'], ['mes-reclamations', 'Mes réclamations', 'inbox', 'Suivi'],
     ['decharges', 'Décharges', 'file', 'Décharges']],
-  DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['decharges', 'Décharges', 'file', 'Décharges']],
+  DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['decharges', 'Décharges', 'file', 'Décharges']],
   TSI: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['a-traiter', 'Réclamations à traiter', 'clipboard', 'À traiter'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'],
-    ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'], ['decharges', 'Décharges', 'file', 'Décharges']],
-  ADMIN: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['import', 'Importer une production', 'upload', 'Import'],
+    ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['decharges', 'Décharges', 'file', 'Décharges']],
+  ADMIN: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['import', 'Importer une production', 'upload', 'Import'],
     ['lots', 'Historique des imports', 'list', 'Imports'], ['reclamations', 'Réclamations', 'clipboard', 'Réclam.'], ['export', 'Export des réclamations', 'download', 'Export'],
     ['decharges', 'Décharges', 'file', 'Décharges'], ['archives', 'Archivage', 'archive', 'Archivage'],
     ['utilisateurs', 'Utilisateurs', 'users', 'Utilisateurs'], ['historique', 'Journal d\'activité', 'clock', 'Journal']],
@@ -306,7 +452,7 @@ const MENUS = {
 /* Raccourcis de la barre du bas (téléphone) ; le reste est dans « Menu ». */
 const BARRE_MOBILE = {
   AGENT: ['dashboard', 'mes-cartes', 'nouvelle-reclamation', 'mes-reclamations'],
-  DISTRIBUTION: ['dashboard', 'distribution', 'decharges'],
+  DISTRIBUTION: ['dashboard', 'distribution', 'recherche', 'decharges'],
   TSI: ['dashboard', 'a-traiter', 'mes-cartes', 'inconnues'],
   ADMIN: ['dashboard', 'distribution', 'reclamations', 'utilisateurs'],
 };
@@ -385,6 +531,8 @@ function toggleNotifs() {
 
 async function route() {
   if (!S.user) return renderLogin();
+  // changer de page ferme les fenêtres ouvertes (sauf les fenêtres obligatoires, sans bouton de fermeture)
+  $$('#modal-root .modal-bg').forEach((w) => { if (w.querySelector('.modal-head [data-close]')) w.remove(); });
   const [, view = 'dashboard', param = ''] = (location.hash || '#/dashboard').split('/');
   const permis = MENUS[S.user.role].map((m) => m[0]).concat(['reclamation']);
   const v = permis.includes(view) ? view : 'dashboard';
@@ -512,6 +660,7 @@ VIEWS['mes-cartes'] = async (el, param) => {
     ${nbArch ? `<div class="alert info small">${nf(nbArch)} carte(s) plus ancienne(s), déjà remise(s) aux bénéficiaires, ont été archivée(s). Elles figurent dans <a href="#/decharges">Décharges</a>.</div>` : ''}
     <div class="tabs" id="tabs"></div><div id="hint"></div><div id="tbl"></div>`;
   const cols = [
+    { label: '', render: (r) => vignette(r, 'sm') },
     { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
     { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert" title="Retirée par le bénéficiaire au Service Régional">Remise directe SR</span>' : '') + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
     { label: 'Reçue le', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) },
@@ -527,6 +676,7 @@ VIEWS['mes-cartes'] = async (el, param) => {
     rows: [], columns: cols, selectable: true, placeholder: 'Rechercher par n° de carte, code d\'immatriculation, nom, commune…',
     searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'telephone'], onRowClick: (r) => detailCarte(r.id),
     emptyText: 'Aucune carte dans cette catégorie.',
+    item: (r) => carteItem(r, r.date_remise_benef ? `Remise le ${fmtDate(r.date_remise_benef)}` : r.date_remise_agent && r.remise_directe !== 'OUI' ? `Reçue le ${fmtDate(r.date_remise_agent)}` : ''),
     cochable: (r) => r.statut === 'REMISE_AGENT',
     raisonNonCochable: 'Seules les cartes reçues de la distribution peuvent être remises aux bénéficiaires',
     actions: [{ label: 'Remettre aux bénéficiaires', cls: 'primary', onClick: (rows) => remettreBenef(rows) }],
@@ -540,10 +690,13 @@ VIEWS['mes-cartes'] = async (el, param) => {
     const m = modal({
       title: `Remise de ${ok.length} carte(s) aux bénéficiaires`,
       body: `${ok.length < rows.length ? `<div class="alert warn">${rows.length - ok.length} carte(s) ignorée(s) : pas encore reçues ou déjà remises.</div>` : ''}
-        <div class="field"><label>Date de remise</label><input type="date" id="dr" value="${today()}" max="${today()}"></div>
+        <p class="muted small" style="margin-top:0">Vérifiez l'identité du bénéficiaire (photo, nom, code) avant de confirmer.</p>
+        ${listeCartes(ok)}
+        <div class="field" style="margin-top:14px"><label>Date de remise</label><input type="date" id="dr" value="${today()}" max="${today()}"></div>
         <div class="field"><label>Observation (facultatif)</label><textarea id="ob"></textarea></div>`,
       foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="ok">Confirmer la remise</button>',
     });
+    observerPhotos(m.el);
     $('#ok', m.el).onclick = (e) => run(e.target, async () => {
       const r = await api('cartes.remettreBeneficiaire', { ids: ok.map((x) => x.id), date: $('#dr', m.el).value, observation: $('#ob', m.el).value });
       m.close(); toast(`${r.remises} carte(s) enregistrée(s) comme remises.`, 'ok');
@@ -551,6 +704,40 @@ VIEWS['mes-cartes'] = async (el, param) => {
     });
   }
 };
+
+/* ---------- Recherche d'un bénéficiaire (cartes actives + archivées) ---------- */
+VIEWS.recherche = async (el, param) => {
+  const porteur = ['AGENT', 'TSI'].includes(S.user.role);
+  el.innerHTML = `<div class="page-head"><div><h1>Rechercher un bénéficiaire</h1>
+    <div class="muted">Recherche dans toutes les cartes, <b>y compris les cartes archivées</b> : utile quand un bénéficiaire revient réclamer une carte qu'il a déjà reçue.${porteur ? ' Par nom, vous ne voyez que vos cartes ; avec le code d\'immatriculation ou le n° de carte exact, toutes les cartes.' : ''}</div></div></div>
+    <form class="card recherche-box" id="rf"><div class="recherche-champ">${ic('search', 20)}<input type="search" id="rq" placeholder="Nom, code d'immatriculation, n° de carte, n° d'adhésion ou téléphone" autocomplete="off" value="${esc(decodeURIComponent(param || ''))}"></div>
+      <button class="btn primary" type="submit">Rechercher</button></form><div id="rr"></div>`;
+  const chercher = async () => {
+    const q = $('#rq').value.trim();
+    if (q.length < 3) { $('#rr').innerHTML = '<div class="muted" style="padding:8px 2px">Saisissez au moins 3 caractères.</div>'; return; }
+    history.replaceState(null, '', '#/recherche/' + encodeURIComponent(q));
+    $('#rr').innerHTML = loading('Recherche dans les cartes et les archives…');
+    try {
+      const r = await api('cartes.rechercher', { q });
+      if (!r.cartes.length) { $('#rr').innerHTML = `<div class="card muted" style="text-align:center">Aucune carte trouvée pour « ${esc(q)} », ni dans la base active ni dans les archives.</div>`; return; }
+      const deja = r.cartes.filter((c) => c.statut === 'REMISE_BENEFICIAIRE');
+      $('#rr').innerHTML = `${deja.length ? `<div class="alert warn small"><b>${nf(deja.length)}</b> carte(s) déjà remise(s) au bénéficiaire. Vérifiez la date et la personne qui l'a remise avant toute nouvelle remise ou réclamation.</div>` : ''}
+        <div class="muted small" style="margin:6px 2px">${nf(r.cartes.length)} résultat(s)${r.tronque ? ' – affinez la recherche pour voir les autres' : ''}</div>
+        <div class="ci-liste recherche-res">${r.cartes.map((c) => `<button type="button" class="ci-btn" data-id="${esc(c.id)}">${carteItem(c, sousRecherche(c))}</button>`).join('')}</div>`;
+      observerPhotos($('#rr'));
+      $$('#rr [data-id]').forEach((b) => { b.onclick = () => detailCarte(b.dataset.id); });
+    } catch (e) { $('#rr').innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+  };
+  $('#rf').onsubmit = (e) => { e.preventDefault(); chercher(); };
+  if ($('#rq').value) chercher(); else $('#rq').focus();
+};
+function sousRecherche(c) {
+  if (c.statut === 'REMISE_BENEFICIAIRE') {
+    return `<b>Remise au bénéficiaire le ${fmtDate(c.date_remise_benef)}</b>${c.remis_benef_par ? ' par ' + esc(c.remis_benef_par) : ''}${c.remise_directe === 'OUI' ? ' (Service Régional)' : ''}`;
+  }
+  if (c.statut === 'REMISE_AGENT') return `Chez l'agent <b>${esc(c.agent_nom || '—')}</b> depuis le ${fmtDate(c.date_remise_agent)}`;
+  return c.agent_nom ? `Produite – à remettre à <b>${esc(c.agent_nom)}</b>` : (c.inconnu === 'OUI' ? 'Produite – carte « Inconnu »' : `Produite – feuille ${esc(c.agent_feuille || '')}`);
+}
 
 /* ---------- Agent : cartes Inconnu ---------- */
 VIEWS.inconnues = async (el) => {
@@ -560,7 +747,8 @@ VIEWS.inconnues = async (el) => {
   const t = dataTable($('#tbl'), {
     rows, selectable: true, placeholder: 'Rechercher un nom, un code d\'immatriculation, un n° de carte…',
     searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'telephone', 'date_naissance'],
-    columns: [{ key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'sexe', label: 'Sexe' },
+    item: (r) => carteItem(r, [r.sexe, r.date_naissance ? 'né(e) le ' + naissanceAff(r.date_naissance) : ''].filter(Boolean).join(' · ')),
+    columns: [{ label: '', render: (r) => vignette(r, 'sm') }, { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'sexe', label: 'Sexe' },
       { key: 'date_naissance', label: 'Naissance' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' }, { label: 'Produite le', render: (r) => fmtDate(r.date_production) }],
     onRowClick: (r) => detailCarte(r.id), emptyText: 'Aucune carte « Inconnu » en attente d\'identification.',
     actions: [{ label: 'Je les reconnais – me les attribuer', cls: 'primary', onClick: async (sel, btn) => {
@@ -593,6 +781,7 @@ VIEWS.distribution = async (el, param) => {
         <option value="REMISE_BENEFICIAIRE">Remises aux bénéficiaires</option><option value="">Tous</option></select></div></div>
       <div id="info"></div><div id="tbl"></div></div>`;
   const cols = [
+    { label: '', render: (r) => vignette(r, 'sm') },
     { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' },
     { label: 'Origine', render: (r) => (r.inconnu === 'OUI' ? `<span class="badge jaune">Inconnu</span>${r.attribue_par ? ` <span class="small muted">${r.attribue_par.startsWith('Réclamation') ? esc(r.attribue_par) : 'identifiée par ' + esc(r.attribue_par)}</span>` : ''}` : esc(r.agent_feuille)) },
     { label: 'Agent', render: (r) => esc(r.agent_nom || '—') },
@@ -600,6 +789,7 @@ VIEWS.distribution = async (el, param) => {
     { label: 'Remise agent', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) },
   ];
   const table = dataTable($('#tbl'), {
+    item: (r) => carteItem(r, r.agent_nom ? `Agent : ${esc(r.agent_nom)}` : (r.inconnu === 'OUI' ? '' : `Feuille : ${esc(r.agent_feuille)}`)),
     rows: [], columns: cols, selectable: true, onRowClick: (r) => detailCarte(r.id),
     placeholder: 'Rechercher n° carte, code d\'immatriculation, nom…', searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'attribue_par', 'agent_nom', 'telephone', 'date_naissance'],
     actions: [
@@ -655,13 +845,13 @@ VIEWS.distribution = async (el, param) => {
       title: ok.length === 1 ? 'Remise directe au bénéficiaire' : `Remise directe de ${ok.length} cartes`,
       body: `<div class="alert info small">La carte est remise au bénéficiaire au Service Régional : la remise à l'agent et la remise au bénéficiaire sont enregistrées en une fois à votre nom${ok.some((r) => r.agent_id) ? ', et l\'agent qui a enrôlé le bénéficiaire est prévenu' : ''}.</div>
         ${autres ? `<div class="alert warn small">${autres} carte(s) ignorée(s) : déjà chez l'agent ou déjà remise(s).</div>` : ''}
-        <div class="table-wrap" style="max-height:220px;margin-bottom:12px"><table><thead><tr><th>N° carte</th><th>Bénéficiaire</th><th>Agent</th></tr></thead><tbody>
-        ${ok.slice(0, 50).map((r) => `<tr><td data-label="N° carte">${esc(r.numero_carte || r.code_immatriculation)}</td><td data-label="Bénéficiaire">${esc(r.nom_complet)}</td><td data-label="Agent">${esc(r.agent_nom || (r.inconnu === 'OUI' ? 'Inconnu' : '—'))}</td></tr>`).join('')}
-        </tbody></table></div>
+        <p class="muted small">Vérifiez l'identité du bénéficiaire (photo, nom, code) avant de confirmer.</p>
+        ${listeCartes(ok)}<div style="height:12px"></div>
         <div class="grid g2"><div class="field"><label>Date de remise</label><input type="date" id="rd-date" value="${today()}" max="${today()}"></div>
         <div class="field"><label>Observation (facultatif)</label><input type="text" id="rd-obs" placeholder="ex. CNI n° …, retrait par un parent…"></div></div>`,
       foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="rd-ok">Confirmer la remise</button>',
     });
+    observerPhotos(m.el);
     $('#rd-ok', m.el).onclick = (e) => run(e.target, async () => {
       const r = await api('cartes.remiseDirecte', { ids: ok.map((x) => x.id), date: $('#rd-date', m.el).value, observation: $('#rd-obs', m.el).value });
       m.close();
@@ -708,7 +898,8 @@ VIEWS.import = async (el) => {
       <div class="field grow"><label>Fichier Excel (.xlsx, .xls)</label><input type="file" id="file" accept=".xlsx,.xls,.csv"></div>
       <div class="field" style="min-width:140px"><label>Ligne des en-têtes</label><input type="text" id="hdr" value="1" inputmode="numeric"></div></div>
       ${param.feuilles_inconnu && param.feuilles_inconnu.length ? `<div class="muted small" style="margin-bottom:8px">Rattachées à « Inconnu » par défaut : ${param.feuilles_inconnu.map((f) => '<b>' + esc(f) + '</b>').join(', ')} et toute feuille dont le nom commence par « Inconnu ».</div>` : ''}
-      <div id="preview"></div></div><div id="result"></div>`;
+      <div id="preview"></div></div><div id="result"></div><div id="photos"></div>`;
+  sectionPhotos($('#photos'));
   const rattacher = (f) => {
     if (f.inconnu) { f.agent = null; f.parTel = false; return; }
     f.agent = idx[norm(f.nom)] || null; f.parTel = false;
@@ -793,7 +984,8 @@ VIEWS.import = async (el) => {
         ${Object.values(rapport).map((x) => `<tr><td data-label="Feuille">${esc(x.feuille)}</td><td data-label="Rattachement">${esc(x.rattachement)}</td><td data-label="Importées">${nf(x.importees)}${x.hors_statut ? ` <span class="small muted">(${nf(x.hors_statut)} non « PRODUITE »)</span>` : ''}</td><td data-label="Doublons">${nf(x.doublons)}</td>
           <td data-label="Colonnes" class="small">${Object.entries(x.colonnes).map(([k, v]) => `${esc(champs[k] || k)} ← « ${esc(v)} »`).join('<br>') || '<span class="badge rouge">aucune</span>'}</td></tr>`).join('')}
         </tbody></table></div><p class="muted small">Toutes les colonnes du fichier sont conservées et visibles dans le détail de chaque carte.</p>
-        <a class="btn primary" href="#/distribution">Aller à la distribution</a></div>`;
+        <div class="btn-row"><button class="btn primary" id="vers-photos">${ic('upload', 18)}<span>Ajouter maintenant les photos</span></button><a class="btn" href="#/distribution">Aller à la distribution</a></div></div>`;
+      $('#vers-photos').onclick = () => $('#photos-card').scrollIntoView({ behavior: 'smooth' });
     } catch (e) {
       $('#result').innerHTML = `<div class="alert err">Import interrompu : ${esc(e.message)}<br>${nf(importees)} carte(s) déjà importée(s). Relancez l'import : les doublons seront ignorés.</div>`;
     } finally { btn.disabled = false; $('#file').disabled = false; }
@@ -1518,7 +1710,7 @@ async function genererDechargePdf(d, p) {
 /* ---------- Archivage (administrateur) ---------- */
 VIEWS.archives = async (el) => {
   el.innerHTML = `<div class="page-head"><div><h1>Archivage</h1>
-    <div class="muted">Déplace les cartes <b>remises aux bénéficiaires</b> vers un classeur d'archive séparé pour libérer de l'espace. Elles restent comptées dans les tableaux de bord, cherchables par code d'immatriculation et incluses dans les décharges.</div></div></div>
+    <div class="muted">Déplace les cartes <b>remises aux bénéficiaires</b> vers un classeur d'archive séparé pour libérer de l'espace. Elles restent comptées dans les tableaux de bord, retrouvables dans <a href="#/recherche">Rechercher un bénéficiaire</a> et incluses dans les décharges. Leurs photos sont supprimées du Drive (la carte ayant déjà été remise).</div></div></div>
     <div class="stats" id="a-stats"></div>
     <div class="card"><h2>Archiver</h2><div class="toolbar">
       <div class="field"><label>Cartes remises aux bénéficiaires jusqu'au</label><input type="date" id="a-avant" value="${today()}" max="${today()}"></div>
@@ -1532,6 +1724,11 @@ VIEWS.archives = async (el) => {
     $('#a-go').disabled = !e.eligibles;
     $('#a-go').textContent = e.eligibles ? `Archiver ${nf(e.eligibles)} carte(s)` : 'Rien à archiver';
     $('#a-go').dataset.n = e.eligibles;
+    $('#a-res').querySelector('.alert.warn')?.remove();
+    if (e.photos_a_supprimer) {
+      $('#a-res').insertAdjacentHTML('beforeend', `<div class="alert warn small">${nf(e.photos_a_supprimer)} photo(s) de cartes archivées restent à supprimer du Drive. <button class="btn sm" id="a-purge">Terminer la suppression</button></div>`);
+      $('#a-purge').onclick = (ev) => run(ev.target, async () => { let r; do { r = await api('archives.purgerPhotos'); } while (r.restantes > 0); toast('Photos supprimées.', 'ok'); await charger(); });
+    }
     $('#a-cls').innerHTML = e.classeurs.length ? `<div class="table-wrap"><table><thead><tr><th>Année</th><th>Cartes</th><th>Lien</th></tr></thead><tbody>
       ${e.classeurs.map((c) => `<tr><td data-label="Année">${esc(c.annee)}</td><td data-label="Cartes">${nf(c.nb)}</td><td data-label="Lien"><a href="${esc(c.url)}" target="_blank" rel="noopener">Ouvrir dans Google Sheets</a></td></tr>`).join('')}</tbody></table></div>`
       : '<div class="muted">Aucun archivage pour le moment. Le premier archivage crée automatiquement le classeur « SEN-CSU – Archives cartes ».</div>';
@@ -1539,10 +1736,16 @@ VIEWS.archives = async (el) => {
   $('#a-avant').onchange = () => charger().catch((e) => toast(e.message, 'err'));
   $('#a-go').onclick = async (ev) => {
     const n = $('#a-go').dataset.n;
-    if (!(await confirmer(`Archiver <b>${nf(n)}</b> carte(s) remise(s) aux bénéficiaires jusqu'au <b>${jourFr($('#a-avant').value)}</b> ?<br><br>Elles quitteront la base active (listes de distribution et « Mes cartes ») mais resteront dans les décharges, les compteurs et la recherche par code.`, 'Archiver'))) return;
+    if (!(await confirmer(`Archiver <b>${nf(n)}</b> carte(s) remise(s) aux bénéficiaires jusqu'au <b>${jourFr($('#a-avant').value)}</b> ?<br><br>Elles quitteront la base active (listes de distribution et « Mes cartes ») mais resteront dans les décharges, les compteurs et la recherche. Leurs photos seront supprimées du Drive.`, 'Archiver'))) return;
     run(ev.target, async () => {
       const r = await api('archives.archiver', { avant: $('#a-avant').value });
-      $('#a-res').innerHTML = `<div class="alert ok"><b>${nf(r.archivees)}</b> carte(s) archivée(s). ${nf(r.restantes || 0)} carte(s) restent dans la base active.</div>`;
+      $('#a-res').innerHTML = `<div class="alert ok"><b>${nf(r.archivees)}</b> carte(s) archivée(s). ${nf(r.restantes || 0)} carte(s) restent dans la base active.${r.photos_supprimees ? ` ${nf(r.photos_supprimees)} photo(s) supprimée(s) du Drive.` : ''}</div><div id="a-ph"></div>`;
+      let reste = r.photos_restantes || 0, faites = r.photos_supprimees || 0;
+      while (reste > 0) {
+        $('#a-ph').innerHTML = `<div class="muted">Suppression des photos des cartes archivées… encore ${nf(reste)}</div>`;
+        const p = await api('archives.purgerPhotos'); faites += p.supprimees; reste = p.restantes;
+      }
+      if (faites) $('#a-ph').innerHTML = '';
       await charger();
     });
   };
