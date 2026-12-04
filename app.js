@@ -548,8 +548,13 @@ async function route() {
   const el = $('#view');
   el.innerHTML = loading();
   try { await VIEWS[v](el, decodeURIComponent(param)); }
-  catch (e) { el.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+  catch (e) {
+    console.error(e);
+    const tech = (e instanceof TypeError || e instanceof ReferenceError || e instanceof SyntaxError) && e.stack ? `<details class="small" style="margin-top:8px"><summary>Détails techniques (à transmettre au service informatique)</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(String(e.stack).split('\n').slice(0, 6).join('\n'))}\nVersion : ${esc(VERSION_APP)} · ${esc(navigator.userAgent)}</pre></details>` : '';
+    el.innerHTML = `<div class="alert err">${esc(e.message)}<div style="margin-top:8px"><button class="btn sm" onclick="location.reload()">Recharger la page</button></div>${tech}</div>`;
+  }
 }
+const VERSION_APP = '2026-12-04';
 
 /* ===================== Vues ===================== */
 const VIEWS = {};
