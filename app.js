@@ -418,6 +418,7 @@ const ICONS = {
   card: '<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/>',
   find: '<circle cx="10" cy="7" r="4"/><path d="M3 21v-1a7 7 0 0 1 9.5-6.5"/><circle cx="17" cy="17" r="3"/><path d="m21 21-1.8-1.8"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
   camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
@@ -449,7 +450,7 @@ const MENUS = {
   ADMIN: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['import', 'Importer une production', 'upload', 'Import'],
     ['lots', 'Historique des imports', 'list', 'Imports'], ['reclamations', 'Réclamations', 'clipboard', 'Réclam.'], ['export', 'Export des réclamations', 'download', 'Export'],
     ['decharges', 'Décharges', 'file', 'Décharges'], ['archives', 'Archivage', 'archive', 'Archivage'],
-    ['utilisateurs', 'Utilisateurs', 'users', 'Utilisateurs'], ['historique', 'Journal d\'activité', 'clock', 'Journal']],
+    ['utilisateurs', 'Utilisateurs', 'users', 'Utilisateurs'], ['maintenance', 'Sauvegardes et relances', 'shield', 'Sauvegardes'], ['historique', 'Journal d\'activité', 'clock', 'Journal']],
 };
 /* Raccourcis de la barre du bas (téléphone) ; le reste est dans « Menu ». */
 const BARRE_MOBILE = {
@@ -564,6 +565,7 @@ VIEWS.dashboard = async (el) => {
   html += `<div class="page-head"><div><h1>Bonjour ${esc(u.nom_complet)}</h1><div class="muted">Situation au ${fmtDate(new Date().toISOString(), 1)}</div></div></div>`;
   if (d.role === 'AGENT') {
     html += `<a class="btn primary big-action" href="#/nouvelle-reclamation">${ic('edit', 22)}<span>Nouvelle réclamation</span></a>
+      ${d.cartes_dormantes ? `<div class="alert warn">${ic('clock', 18)} <b>${nf(d.cartes_dormantes)}</b> carte(s) reçue(s) depuis plus de ${d.relance_jours} jours ne sont pas encore remises. <a href="#/mes-cartes/REMISE_AGENT">Les voir</a></div>` : ''}
       <h2>Mes cartes</h2><div class="stats">
       ${stat(d.cartes.total, 'Cartes produites pour moi', '', '#/mes-cartes/TOUTES')}
       ${stat(d.cartes.PRODUITE, 'Pas encore reçues de la distribution', 'orange', '#/mes-cartes/PRODUITE')}
@@ -578,7 +580,7 @@ VIEWS.dashboard = async (el) => {
       ${stat(d.reclamations.non_retrouves, 'Personnes non retrouvées', 'rouge', '#/mes-reclamations')}
       ${stat(d.reclamations.non_vues, 'Nouvelles réponses', 'bleu', '#/mes-reclamations')}</div>`;
   } else if (d.role === 'TSI') {
-    html += `<h2>Mes cartes</h2><div class="stats">
+    html += `${d.cartes_dormantes ? `<div class="alert warn">${ic('clock', 18)} <b>${nf(d.cartes_dormantes)}</b> carte(s) reçue(s) depuis plus de ${d.relance_jours} jours ne sont pas encore remises. <a href="#/mes-cartes/REMISE_AGENT">Les voir</a></div>` : ''}<h2>Mes cartes</h2><div class="stats">
       ${stat(d.cartes.total, 'Cartes à mon nom', '', '#/mes-cartes/TOUTES')}
       ${stat(d.cartes.PRODUITE, 'Pas encore reçues de la distribution', 'orange', '#/mes-cartes/PRODUITE')}
       ${stat(d.cartes.REMISE_AGENT, 'Reçues, à remettre aux bénéficiaires', 'bleu', '#/mes-cartes/REMISE_AGENT')}
@@ -601,6 +603,7 @@ VIEWS.dashboard = async (el) => {
       ${stat(d.cartes.total, 'Cartes produites (total)', '', '#/distribution')}
       ${stat(d.cartes.PRODUITE, 'À remettre aux agents', 'orange', '#/distribution')}
       ${stat(d.cartes.REMISE_AGENT, 'Chez les agents', 'bleu')}
+      ${d.dormantes ? stat(d.dormantes, `Dormantes : chez l'agent depuis plus de ${d.relance_jours} j`, 'rouge', '#/dashboard') : ''}
       ${stat(d.cartes.REMISE_BENEFICIAIRE, 'Remises aux bénéficiaires', 'vert')}
       ${stat(d.inconnues_libres, '« Inconnu » non identifiées', 'jaune')}
       ${stat(d.inconnues_attribuees_a_remettre, '« Inconnu » identifiées, à remettre', 'bleu', '#/distribution')}
@@ -615,7 +618,7 @@ VIEWS.dashboard = async (el) => {
         ${stat(d.reclamations.non_retrouves, 'Personnes non retrouvées', 'rouge', '#/export')}</div>`;
     }
     if (d.par_agent.length) html += `<div class="card"><div class="page-head" style="margin-bottom:8px"><h2 style="margin:0">Situation par agent</h2>
-      <button class="btn sm" id="exp-agents">Exporter en Excel</button></div><div id="tab-agents"></div></div>`;
+      <div class="btn-row">${d.dormantes ? '<button class="btn sm" id="relancer">Relancer les agents maintenant</button>' : ''}<button class="btn sm" id="exp-agents">Exporter en Excel</button></div></div><div id="tab-agents"></div></div>`;
     if (d.par_tsi) html += `<div class="card"><h2>Charge des TSI</h2><div id="tab-tsi"></div></div>`;
   }
   el.innerHTML = html;
@@ -623,13 +626,21 @@ VIEWS.dashboard = async (el) => {
     $('#install-go').onclick = installerApplication;
     $('#install-x').onclick = () => { localStorage.setItem('cmu_install_ferme', '1'); $('#install-banner').remove(); };
   }
+  if ($('#relancer')) {
+    $('#relancer').onclick = async (e) => {
+      if (!(await confirmer(`Envoyer une relance à chaque agent qui a des cartes dormantes (reçues depuis plus de ${d.relance_jours} jours) ?`, 'Relancer'))) return;
+      run(e.target, async () => { const r = await api('maintenance.relancer'); toast(`${r.agents_relances} agent(s) relancé(s) pour ${r.cartes} carte(s).`, 'ok'); });
+    };
+  }
   if (d.par_agent && d.par_agent.length) {
     dataTable($('#tab-agents'), {
       rows: d.par_agent, placeholder: 'Rechercher un agent…', searchKeys: ['nom', 'zone'],
       columns: [
         { key: 'nom', label: 'Agent' }, { label: 'Type', render: (r) => esc(r.role === 'TSI' ? 'TSI' : (LIB.typeAgent[r.type_agent] || '')) },
         { label: 'Total', render: (r) => nf(r.total) }, { label: 'À remettre (distribution)', render: (r) => nf(r.PRODUITE) },
-        { label: 'Chez l\'agent', render: (r) => nf(r.REMISE_AGENT) }, { label: 'Remises bénéf.', render: (r) => nf(r.REMISE_BENEFICIAIRE) },
+        { label: 'Chez l\'agent', render: (r) => nf(r.REMISE_AGENT) },
+        { label: `Dormantes (> ${d.relance_jours} j)`, render: (r) => (r.dormantes ? `<span class="badge rouge">${nf(r.dormantes)}</span>` : '<span class="muted">0</span>') },
+        { label: 'Remises bénéf.', render: (r) => nf(r.REMISE_BENEFICIAIRE) },
         { label: 'Taux de remise', render: (r) => pct(r.REMISE_BENEFICIAIRE, r.total) },
         { label: 'Réclamations', render: (r) => `${nf(r.reclamations)} <span class="muted small">(${nf(r.reclamations_traitees)} traitées)</span>` },
       ],
@@ -658,15 +669,21 @@ VIEWS['mes-cartes'] = async (el, param) => {
   ];
   let actif = param === 'TOUTES' ? '' : (['PRODUITE', 'REMISE_AGENT', 'REMISE_BENEFICIAIRE'].includes(param) ? param : 'REMISE_AGENT');
   el.innerHTML = `<div class="page-head"><div><h1>Mes cartes</h1><div class="muted">Cochez les cartes que vous avez remises aux bénéficiaires.</div></div>
-    <button class="btn" id="exp">Exporter en Excel</button></div>
+    <div class="btn-row">${btnScanner('mscan')}<button class="btn" id="exp">Exporter en Excel</button></div></div>
     ${nbArch ? `<div class="alert info small">${nf(nbArch)} carte(s) plus ancienne(s), déjà remise(s) aux bénéficiaires, ont été archivée(s). Elles figurent dans <a href="#/decharges">Décharges</a>.</div>` : ''}
     <div class="tabs" id="tabs"></div><div id="hint"></div><div id="tbl"></div>`;
   const cols = [
     { label: '', render: (r) => vignette(r, 'sm') },
     { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
     { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert" title="Retirée par le bénéficiaire au Service Régional">Remise directe SR</span>' : '') + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
-    { label: 'Reçue le', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) },
+    { label: 'Reçue le', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent) + anciennete(r)) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) },
   ];
+  const seuil = (bord && bord.relance_jours) || 30;
+  function anciennete(r) {
+    if (r.statut !== 'REMISE_AGENT' || !r.date_remise_agent) return '';
+    const j = Math.floor((Date.now() - new Date(r.date_remise_agent)) / 86400000);
+    return j > seuil ? ` <span class="badge rouge" title="Carte dormante">depuis ${j} j</span>` : '';
+  }
   const filtre = () => cartes.filter((c) => !actif || c.statut === actif);
   const renderTabs = () => {
     $('#tabs').innerHTML = onglets.map(([k, l]) => `<button class="${k === actif ? 'active' : ''}" data-k="${k}">${esc(l)} (${nf(cartes.filter((c) => !k || c.statut === k).length)})</button>`).join('');
@@ -676,15 +693,24 @@ VIEWS['mes-cartes'] = async (el, param) => {
   };
   const table = dataTable($('#tbl'), {
     rows: [], columns: cols, selectable: true, placeholder: 'Rechercher par n° de carte, code d\'immatriculation, nom, commune…',
-    searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'telephone'], onRowClick: (r) => detailCarte(r.id),
+    searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'telephone', 'cni'], onRowClick: (r) => detailCarte(r.id),
     emptyText: 'Aucune carte dans cette catégorie.',
-    item: (r) => carteItem(r, r.date_remise_benef ? `Remise le ${fmtDate(r.date_remise_benef)}` : r.date_remise_agent && r.remise_directe !== 'OUI' ? `Reçue le ${fmtDate(r.date_remise_agent)}` : ''),
+    item: (r) => carteItem(r, r.date_remise_benef ? `Remise le ${fmtDate(r.date_remise_benef)}` : r.date_remise_agent && r.remise_directe !== 'OUI' ? `Reçue le ${fmtDate(r.date_remise_agent)}${anciennete(r)}` : ''),
     cochable: (r) => r.statut === 'REMISE_AGENT',
     raisonNonCochable: 'Seules les cartes reçues de la distribution peuvent être remises aux bénéficiaires',
     actions: [{ label: 'Remettre aux bénéficiaires', cls: 'primary', onClick: (rows) => remettreBenef(rows) }],
   });
   renderTabs(); table.setRows(filtre());
   $('#exp').onclick = () => exporterXlsx('mes_cartes.xlsx', filtre().map(carteExportRow), 'Mes cartes');
+  $('#mscan').onclick = async () => {
+    const r = await scannerCni();
+    if (!r) return;
+    actif = ''; renderTabs(); table.setRows(filtre()); table.clear();
+    const nom = [r.prenom, r.nom].filter(Boolean).join(' ');
+    table.setQuery(r.nin || nom);
+    if (r.nin && nom && !table.filtered().length) table.setQuery(nom);
+    if (!table.filtered().length) toast('Aucune de vos cartes ne correspond à cette CNI. Essayez « Rechercher un bénéficiaire ».', 'err');
+  };
 
   function remettreBenef(rows) {
     const ok = rows.filter((r) => r.statut === 'REMISE_AGENT');
@@ -707,13 +733,67 @@ VIEWS['mes-cartes'] = async (el, param) => {
   }
 };
 
+/* ---------- Scanner une CNI (retrouver une carte par le NIN) ---------- */
+/** Ouvre une fenêtre de prise de photo de la CNI ; résout avec { nin, nom, prenom, date_naissance } ou null. */
+function scannerCni() {
+  return new Promise((resolve) => {
+    const fichiers = {};
+    let fini = false;
+    const m = modal({
+      title: 'Scanner la CNI du bénéficiaire',
+      body: `<p class="muted small" style="margin-top:0">Le <b>verso</b> suffit le plus souvent (zone codée et numéro). Carte à plat, bien cadrée, sans reflet.</p>
+        <div class="ptiles">${photoInput('sc:verso', 'Verso de la CNI', false, 'doc')}${photoInput('sc:recto', 'Recto (facultatif)', false, 'doc')}</div>
+        <div id="sc-etat"></div>`,
+      foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="sc-ok" disabled>Rechercher la carte</button>',
+    });
+    const terminer = (v) => { if (fini) return; fini = true; resolve(v); };
+    const obs = new MutationObserver(() => { if (!m.el.isConnected) { obs.disconnect(); terminer(null); } });
+    obs.observe($('#modal-root'), { childList: true });
+    let resultat = null;
+    const lire = async () => {
+      const etat = $('#sc-etat', m.el);
+      if (!window.OcrCni) { etat.innerHTML = '<div class="alert err">Lecture automatique indisponible.</div>'; return; }
+      etat.innerHTML = '<div class="ocr-etat en-cours"><div class="ocr-ligne"><span id="sc-txt">Lecture de la carte…</span></div><div class="progress"><div id="sc-pg" style="width:0"></div></div></div>';
+      $('#sc-ok', m.el).disabled = true;
+      try {
+        const r = await OcrCni.lire(fichiers.recto, fichiers.verso, ({ etape, pct }) => { const t = $('#sc-txt', m.el), p = $('#sc-pg', m.el); if (t) t.textContent = etape; if (p) p.style.width = pct + '%'; });
+        resultat = r;
+        const nom = [r.prenom, r.nom].filter(Boolean).join(' ');
+        if (!r.nin && !nom) { etat.innerHTML = '<div class="alert warn">Rien n\'a pu être lu. Reprenez la photo (à plat, sans reflet) ou recherchez par nom.</div>'; return; }
+        etat.innerHTML = `<div class="ocr-etat ok"><div class="ocr-ligne"><span><b>CNI lue</b> : ${esc(nom || '—')}${r.date_naissance ? ', né(e) le ' + esc(r.date_naissance.split('-').reverse().join('/')) : ''}<br>NIN : <b>${esc(r.nin || 'non lu')}</b></span></div></div>`;
+        $('#sc-ok', m.el).disabled = false;
+      } catch (e) { etat.innerHTML = `<div class="alert err">${esc(e.message)}</div>`; }
+    };
+    m.el.addEventListener('change', async (e) => {
+      const inp = e.target.closest('[data-photo]');
+      if (!inp || !inp.files[0]) return;
+      const cote = inp.dataset.photo.split(':')[1];
+      fichiers[cote] = inp.files[0];
+      const p = await compresserImage(inp.files[0], 600, 0.7);
+      const img = $(`[data-preview="sc:${cote}"]`, m.el); img.src = p.preview; img.style.display = ''; img.closest('.ptile').classList.add('rempli');
+      lire();
+    });
+    $('#sc-ok', m.el).onclick = () => { m.close(); terminer(resultat); };
+  });
+}
+const btnScanner = (id) => `<button type="button" class="btn" id="${id}">${ic('scan', 18)}<span>Scanner une CNI</span></button>`;
+
 /* ---------- Recherche d'un bénéficiaire (cartes actives + archivées) ---------- */
 VIEWS.recherche = async (el, param) => {
   const porteur = ['AGENT', 'TSI'].includes(S.user.role);
   el.innerHTML = `<div class="page-head"><div><h1>Rechercher un bénéficiaire</h1>
     <div class="muted">Recherche dans toutes les cartes, <b>y compris les cartes archivées</b> : utile quand un bénéficiaire revient réclamer une carte qu'il a déjà reçue.${porteur ? ' Par nom, vous ne voyez que vos cartes ; avec le code d\'immatriculation ou le n° de carte exact, toutes les cartes.' : ''}</div></div></div>
     <form class="card recherche-box" id="rf"><div class="recherche-champ">${ic('search', 20)}<input type="search" id="rq" placeholder="Nom, code d'immatriculation, n° de carte, n° d'adhésion ou téléphone" autocomplete="off" value="${esc(decodeURIComponent(param || ''))}"></div>
-      <button class="btn primary" type="submit">Rechercher</button></form><div id="rr"></div>`;
+      <button class="btn primary" type="submit">Rechercher</button>${btnScanner('rscan')}</form><div id="rr"></div>`;
+  $('#rscan').onclick = async () => {
+    const r = await scannerCni();
+    if (!r) return;
+    const nom = [r.prenom, r.nom].filter(Boolean).join(' ');
+    $('#rq').value = r.nin || nom;
+    await chercher();
+    // rien par le NIN : on essaie par le nom lu sur la carte
+    if (r.nin && nom && !$('#rr .ci')) { $('#rq').value = nom; await chercher(); }
+  };
   const chercher = async () => {
     const q = $('#rq').value.trim();
     if (q.length < 3) { $('#rr').innerHTML = '<div class="muted" style="padding:8px 2px">Saisissez au moins 3 caractères.</div>'; return; }
@@ -773,6 +853,7 @@ VIEWS.distribution = async (el, param) => {
   el.innerHTML = `<div class="page-head"><div><h1>Distribution des cartes</h1><div class="muted">Choisissez un agent, cochez tout ou une partie des cartes puis remettez-les. Un bénéficiaire se présente au Service Régional ? Choisissez « Toutes les cartes », recherchez-le puis faites une <b>remise directe</b>.</div></div>
     <button class="btn" id="exp">Exporter la liste</button></div>
     <div class="card"><div class="toolbar">
+      <div class="field" style="align-self:flex-end">${btnScanner('dscan')}</div>
       <div class="field grow"><label>Agent / feuille</label><select id="src">
         ${opt('tout', '🔎 Toutes les cartes (rechercher un bénéficiaire)')}
         <optgroup label="Agents">${f.agents.map((a) => opt('agent:' + a.id, `${a.nom}${a.role === 'TSI' ? ' (TSI)' : ''} — ${a.PRODUITE || 0} à remettre${a.actif !== 'OUI' ? ' (inactif)' : ''}`)).join('')}</optgroup>
@@ -793,7 +874,7 @@ VIEWS.distribution = async (el, param) => {
   const table = dataTable($('#tbl'), {
     item: (r) => carteItem(r, r.agent_nom ? `Agent : ${esc(r.agent_nom)}` : (r.inconnu === 'OUI' ? '' : `Feuille : ${esc(r.agent_feuille)}`)),
     rows: [], columns: cols, selectable: true, onRowClick: (r) => detailCarte(r.id),
-    placeholder: 'Rechercher n° carte, code d\'immatriculation, nom…', searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'attribue_par', 'agent_nom', 'telephone', 'date_naissance'],
+    placeholder: 'Rechercher n° carte, code d\'immatriculation, nom…', searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'attribue_par', 'agent_nom', 'telephone', 'date_naissance', 'cni'],
     actions: [
       { label: 'Remettre à l\'agent', cls: 'primary', visible: (rows) => rows.some((r) => r.statut === 'PRODUITE' && (r.agent_id || source.startsWith('feuille:'))), onClick: (rows, b) => remettre(rows, b) },
       { label: 'Remise directe au bénéficiaire', cls: 'primary', visible: (rows) => rows.some((r) => r.statut === 'PRODUITE'), onClick: (rows, b) => remiseDirecte(rows, b) },
@@ -815,6 +896,17 @@ VIEWS.distribution = async (el, param) => {
     if ($('#tbl')) { table.setRows(rows); table.clear(); }
   }
   $('#src').onchange = (e) => { source = e.target.value; table.setQuery(''); charger(); };
+  // bénéficiaire au Service Régional : on scanne sa CNI pour retrouver sa carte parmi toutes les cartes
+  $('#dscan').onclick = async () => {
+    const r = await scannerCni();
+    if (!r) return;
+    source = 'tout'; statut = ''; $('#src').value = 'tout'; $('#st').value = '';
+    await charger();
+    const nom = [r.prenom, r.nom].filter(Boolean).join(' ');
+    table.setQuery(r.nin || nom);
+    if (r.nin && nom && !table.filtered().length) table.setQuery(nom);
+    toast(table.filtered().length ? `${table.filtered().length} carte(s) trouvée(s) pour ${nom || r.nin}.` : 'Aucune carte trouvée pour cette CNI. Essayez « Rechercher un bénéficiaire » (archives incluses).', table.filtered().length ? 'ok' : 'err');
+  };
   $('#st').onchange = (e) => { statut = e.target.value; charger(); };
   $('#exp').onclick = () => exporterXlsx('distribution.xlsx', table.filtered().map(carteExportRow), 'Distribution');
 
@@ -1035,7 +1127,7 @@ function blocBeneficiaire(id, { estAdh, parrainage, type }) {
   return `<section class="sous-bloc"><h4>${ic('card', 16)} Pièce d'identité</h4><div class="grid g3">
       <div class="field"><label>Type de pièce <span class="req">*</span></label><select name="type_piece">${opts(pieces, estAdh ? 'CNI' : '')}</select></div>
       <div class="field" data-num-piece><label>Numéro de la pièce <span class="req">*</span></label><input type="text" name="numero_piece" maxlength="20" autocomplete="off"></div></div>
-      <div data-docs></div></section>
+      <div data-doublon></div><div data-docs></div></section>
     <section class="sous-bloc"><h4>${ic('users', 16)} Identité</h4><div class="grid g3">
       <div class="field"><label>Lien avec l'adhérent <span class="req">*</span></label><select name="lien">${opts(liens, estAdh ? 'Lui même' : '', estAdh ? null : '—')}</select></div>
       <div class="field"><label>Prénom(s) <span class="req">*</span></label><input type="text" name="prenom" maxlength="250" data-maj autocomplete="off"></div>
@@ -1113,6 +1205,7 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
     f.addEventListener('input', (e) => {
       if (e.target.matches('[data-maj]')) { const p = e.target.selectionStart; e.target.value = e.target.value.toUpperCase(); e.target.setSelectionRange(p, p); }
       if (e.target.classList.contains('ocr')) e.target.classList.remove('ocr');
+      if (e.target.name === 'numero_piece') { const bl = e.target.closest('[data-person]'); clearTimeout(bl._verif); bl._verif = setTimeout(() => verifierPiece(bl), 700); }
       if (e.target.name === 'telephone') { e.target.value = e.target.value.replace(/\D/g, ''); const wa = $('[data-wa]', e.target.closest('[data-person]')); wa.style.display = e.target.value ? '' : 'none'; }
     });
     f.addEventListener('change', async (e) => {
@@ -1212,6 +1305,7 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
       });
       let commune = '';
       if (r.adresse && bloc === $('#benefs [data-person]')) commune = communeDepuisAdresse(r.adresse);
+      verifierPiece(bloc);
       const manquants = Object.keys(libs).filter((k) => { const i = $(`[name="${k}"]`, bloc); return i && !i.value; }).map((k) => libs[k]);
       zone.className = 'ocr-etat ' + (remplis.length ? 'ok' : 'warn');
       zone.innerHTML = remplis.length
@@ -1225,6 +1319,31 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
       zone.innerHTML = `<div class="ocr-ligne">${ic('scan', 18)}<span>Lecture impossible : ${esc(e.message)} Saisissez les informations à la main.</span></div><button type="button" class="btn sm" data-relire>Réessayer</button>`;
     }
   }
+  /* ----- Doublons : ce n° de pièce a-t-il déjà une carte ou une réclamation ? ----- */
+  async function verifierPiece(bloc) {
+    const zone = $('[data-doublon]', bloc);
+    const tp = $('[name=type_piece]', bloc).value, num = $('[name=numero_piece]', bloc).value.replace(/[^0-9A-Za-z]/g, '');
+    if (!zone) return;
+    if (tp === 'AUCUNE_PIÈCE' || num.length < 8) { zone.innerHTML = ''; bloc.dataset.doublon = ''; return; }
+    if (zone.dataset.num === num) return;
+    zone.dataset.num = num;
+    try {
+      const [r] = await api('reclamations.verifierPieces', { pieces: [num] });
+      if (zone.dataset.num !== num) return;
+      const lignes = [];
+      r.cartes.forEach((c) => {
+        lignes.push(`Carte <b>${esc(c.code_immatriculation || c.numero_carte)}</b> – ${esc(c.nom_complet)} : ${badge(LIB.carte, c.statut)}${c.archivee ? ' <span class="badge gris">Archivée</span>' : ''}
+          ${c.statut === 'REMISE_BENEFICIAIRE' ? ` remise le ${fmtDate(c.date_remise_benef)}${c.remis_benef_par ? ' par ' + esc(c.remis_benef_par) : ''}` : c.agent_nom ? ` – agent ${esc(c.agent_nom)}` : ''}`);
+      });
+      r.reclamations.forEach((x) => {
+        lignes.push(`Réclamation <b>${esc(x.numero || '')}</b> du ${fmtDate(x.date)} (${esc(x.agent_nom || '')}) : ${badge(LIB.rec, x.statut)}${x.statut_ligne ? ' ' + badge(LIB.ligne, x.statut_ligne) : ''}`);
+      });
+      bloc.dataset.doublon = lignes.length ? '1' : '';
+      zone.innerHTML = lignes.length ? `<div class="alert warn small doublon"><b>Attention : ce n° de pièce est déjà connu.</b> Vérifiez avant d'envoyer une réclamation :<ul>${lignes.map((l) => `<li>${l}</li>`).join('')}</ul>
+        ${r.cartes.some((c) => c.statut !== 'REMISE_BENEFICIAIRE') ? 'Si la carte existe déjà, inutile de réclamer : elle peut être remise au bénéficiaire.' : ''}</div>` : '';
+    } catch (e) { zone.dataset.num = ''; }
+  }
+
   function communeDepuisAdresse(adresse) {
     const f = $('#rf'), a = ' ' + norm(adresse).replace(/[^a-z ]/g, ' ') + ' ';
     if (f.elements.commune.value) return '';
@@ -1309,6 +1428,8 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
     const err = valider(payload);
     if (err.length) { $('#ferr').innerHTML = `<div class="alert err">${err.map(esc).join('<br>')}</div>`; $('#ferr').scrollIntoView({ block: 'center' }); return; }
     $('#ferr').innerHTML = '';
+    const doublons = $$('#benefs [data-person]').filter((b) => b.dataset.doublon === '1').map((b) => $('[data-num]', b).textContent);
+    if (doublons.length && !(await confirmer(`<b>${doublons.join(', ')}</b> : le n° de pièce correspond déjà à une carte produite ou à une autre réclamation (voir les avertissements dans le formulaire).<br><br>Envoyer quand même la réclamation ?`, 'Envoyer quand même'))) return;
     await run(btn, async () => {
       // 1. téléversement des photos une par une (plus fiable sur réseau mobile)
       const cles = Object.keys(photos).filter((k) => k === 'recu' || payload.beneficiaires.some((b) => k.startsWith(b._id + ':')));
@@ -1828,6 +1949,54 @@ VIEWS.archives = async (el) => {
     });
   };
   await charger();
+};
+
+/* ---------- Sauvegardes et relances (administrateur) ---------- */
+VIEWS.maintenance = async (el) => {
+  el.innerHTML = `<div class="page-head"><div><h1>Sauvegardes et relances</h1><div class="muted">Tâches automatiques exécutées chaque nuit vers 2 h (heure de Dakar).</div></div></div><div id="mt">${loading()}</div>`;
+  const rendre = (e) => {
+    const P = e.params;
+    $('#mt').innerHTML = `
+      ${!e.tache_installee && (P.sauvegarde_auto || P.relance_auto) ? '<div class="alert warn">La tâche quotidienne n\'est pas encore activée : cliquez sur « Enregistrer » ci-dessous (Google demandera une autorisation la première fois).</div>' : ''}
+      <div class="card"><h2>${ic('shield', 20)} Sauvegarde automatique</h2>
+        <p class="muted" style="margin-top:0">Une copie complète du classeur (et des classeurs d'archive modifiés) est faite dans le dossier Drive <a href="${esc(e.dossier_url)}" target="_blank" rel="noopener">SEN-CSU – Sauvegardes</a>. Les copies les plus anciennes sont supprimées.</p>
+        <div class="grid g3">
+          <label class="switch-l"><input type="checkbox" id="p-sauv" ${P.sauvegarde_auto ? 'checked' : ''}> Sauvegarder chaque nuit</label>
+          <div class="field"><label>Nombre de copies à garder</label><input type="number" id="p-garder" min="3" max="90" value="${P.garder}"></div>
+          <div class="field"><label>Dernière sauvegarde</label><input type="text" value="${e.derniere_sauvegarde ? fmtDate(e.derniere_sauvegarde, 1) : 'jamais'}" disabled></div></div>
+        <div class="btn-row"><button class="btn" id="m-sauv">${ic('download', 18)}<span>Sauvegarder maintenant</span></button></div>
+        <h3 style="margin-top:18px">Copies disponibles</h3>
+        ${e.sauvegardes.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Contenu</th><th></th></tr></thead><tbody>
+          ${e.sauvegardes.map((f) => `<tr><td data-label="Date">${fmtDate(f.date, 1)}</td><td data-label="Contenu"><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.nom)}</a></td>
+            <td data-label="">${f.type === 'base' ? `<button class="btn sm" data-rest="${esc(f.id)}" data-nom="${esc(f.nom)}">Restaurer</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="muted">Aucune sauvegarde pour le moment.</div>'}</div>
+      <div class="card"><h2>${ic('clock', 20)} Relance des cartes dormantes</h2>
+        <p class="muted" style="margin-top:0">Une carte est « dormante » quand l'agent l'a reçue depuis plus de N jours sans la remettre au bénéficiaire. Chaque agent concerné reçoit une notification, et les gestionnaires un récapitulatif.</p>
+        <div class="grid g3">
+          <label class="switch-l"><input type="checkbox" id="p-rel" ${P.relance_auto ? 'checked' : ''}> Relancer automatiquement</label>
+          <div class="field"><label>Dormante après (jours)</label><input type="number" id="p-jours" min="3" max="365" value="${P.relance_jours}"></div>
+          <div class="field"><label>Relancer un agent au plus tous les (jours)</label><input type="number" id="p-freq" min="1" max="60" value="${P.relance_frequence}"></div></div>
+        <div class="alert ${e.dormantes ? 'warn' : 'ok'} small">${nf(e.dormantes)} carte(s) dormante(s) actuellement.${e.derniere_relance ? ` Dernière relance : ${fmtDate(e.derniere_relance, 1)}.` : ''}</div>
+        <div class="btn-row"><button class="btn" id="m-rel" ${e.dormantes ? '' : 'disabled'}>Relancer maintenant</button></div></div>
+      <div class="card"><button class="btn primary" id="m-save">Enregistrer les paramètres</button></div>`;
+    $('#m-save').onclick = (ev) => run(ev.target, async () => {
+      rendre(await api('maintenance.parametres', { sauvegarde_auto: $('#p-sauv').checked, garder: $('#p-garder').value, relance_auto: $('#p-rel').checked,
+        relance_jours: $('#p-jours').value, relance_frequence: $('#p-freq').value }));
+      toast('Paramètres enregistrés.', 'ok');
+    });
+    $('#m-sauv').onclick = (ev) => run(ev.target, async () => { const r = await api('maintenance.sauvegarder'); toast(`Sauvegarde faite (${r.copies.length} fichier(s)).`, 'ok'); rendre(await api('maintenance.etat')); });
+    $('#m-rel').onclick = (ev) => run(ev.target, async () => { const r = await api('maintenance.relancer'); toast(`${r.agents_relances} agent(s) relancé(s) pour ${r.cartes} carte(s).`, 'ok'); rendre(await api('maintenance.etat')); });
+    $$('[data-rest]', $('#mt')).forEach((b) => { b.onclick = () => {
+      const m = modal({ title: 'Restaurer une sauvegarde', body: `<p>L'outil va utiliser une <b>copie</b> de « ${esc(b.dataset.nom)} ». Les saisies faites depuis cette date n'y figurent pas.</p>
+        <p class="muted small">Le classeur actuel est d'abord sauvegardé et renommé « (remplacé le …) » : l'opération est réversible en restaurant cette sauvegarde. Les classeurs d'archive ne sont pas modifiés.</p>
+        <div class="field"><label>Tapez <b>RESTAURER</b> pour confirmer</label><input type="text" id="r-conf" autocomplete="off"></div>`,
+        foot: '<button class="btn" data-close>Annuler</button><button class="btn danger" id="r-ok">Restaurer</button>' });
+      $('#r-ok', m.el).onclick = (ev) => run(ev.target, async () => {
+        const r = await api('maintenance.restaurer', { id: b.dataset.rest, confirmation: $('#r-conf', m.el).value });
+        m.close(); toast(`Restauration faite : ${r.nom}.`, 'ok'); rendre(await api('maintenance.etat'));
+      });
+    }; });
+  };
+  rendre(await api('maintenance.etat'));
 };
 
 /* ---------- Import d'utilisateurs (administrateur) ---------- */
