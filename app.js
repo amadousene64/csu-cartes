@@ -1457,8 +1457,8 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
       });
       if (jeton !== f.jeton || !zone.isConnected) return;
       const valeurs = { prenom: r.prenom, nom: r.nom, sexe: r.sexe, date_naissance: r.date_naissance && r.date_naissance <= today() ? r.date_naissance : '',
-        lieu_naissance: r.lieu_naissance, numero_piece: (r.nin || r.numero_document || '').slice(0, 20) };
-      const libs = { prenom: 'prénom(s)', nom: 'nom', sexe: 'sexe', date_naissance: 'date de naissance', lieu_naissance: 'lieu de naissance', numero_piece: 'n° de pièce' };
+        lieu_naissance: r.lieu_naissance, numero_piece: (r.nin || '').slice(0, 20) }; // le NIN (verso), jamais le n° imprimé au recto
+      const libs = { prenom: 'prénom(s)', nom: 'nom', sexe: 'sexe', date_naissance: 'date de naissance', lieu_naissance: 'lieu de naissance', numero_piece: 'NIN (n° de pièce)' };
       const remplis = [], ignores = [];
       Object.entries(valeurs).forEach(([k, v]) => {
         const i = $(`[name="${k}"]`, bloc);
@@ -1475,7 +1475,7 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
       zone.className = 'ocr-etat ' + (remplis.length ? 'ok' : 'warn');
       zone.innerHTML = remplis.length
         ? `<div class="ocr-ligne">${ic('scan', 18)}<span><b>Carte lue</b>${r.mrz_ok ? ' (zone codée vérifiée)' : ''} : ${remplis.join(', ')}${commune ? `, commune <b>${esc(commune)}</b>` : ''}. Vérifiez les champs surlignés.</span></div>
-           ${manquants.length ? `<div class="small">À compléter : ${manquants.join(', ')}.</div>` : ''}${ignores.length ? `<div class="small">Différent de votre saisie (conservée) : ${ignores.join(', ')}.</div>` : ''}
+           ${manquants.length ? `<div class="small">À compléter : ${manquants.join(', ')}.${!r.nin && !f.verso ? ' Le <b>NIN</b> se trouve au <b>verso</b> : ajoutez la photo du verso pour le lire.' : ''}</div>` : ''}${ignores.length ? `<div class="small">Différent de votre saisie (conservée) : ${ignores.join(', ')}.</div>` : ''}
            <button type="button" class="btn sm" data-relire>Relire la carte</button>`
         : `<div class="ocr-ligne">${ic('scan', 18)}<span>Rien n'a pu être lu. Reprenez les photos bien à plat, cadrées sur la carte, sans reflet ni flou${!f.verso ? ' (le <b>verso</b> donne les meilleurs résultats)' : ''} – ou saisissez les informations.</span></div><button type="button" class="btn sm" data-relire>Relire la carte</button>`;
     } catch (e) {
