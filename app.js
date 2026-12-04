@@ -749,6 +749,42 @@ VIEWS['mes-cartes'] = async (el, param) => {
   }
 };
 
+/* ---------- Pièces jointes en PDF : la ou les premières pages sont converties en images ---------- */
+const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
+let pdfPret = null;
+function chargerPdfJs() {
+  if (!pdfPret) {
+    pdfPret = (async () => {
+      if (!window.pdfjsLib) {
+        await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = PDFJS + 'pdf.min.js'; sc.onload = res; sc.onerror = () => rej(new Error('Impossible de charger le lecteur PDF (vérifiez la connexion).')); document.head.appendChild(sc); });
+      }
+      // le « worker » est chargé depuis un blob (un worker d'un autre domaine serait refusé par le navigateur)
+      const code = await (await fetch(PDFJS + 'pdf.worker.min.js')).text();
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      return window.pdfjsLib;
+    })().catch((e) => { pdfPret = null; throw e; });
+  }
+  return pdfPret;
+}
+const estPdf = (f) => f && (f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
+/** PDF → images JPEG des premières pages (largeur ≈ 1600 px). */
+async function pdfEnImages(fichier, maxPages = 2) {
+  const lib = await chargerPdfJs();
+  const doc = await lib.getDocument({ data: new Uint8Array(await fichier.arrayBuffer()) }).promise;
+  const out = [];
+  for (let i = 1; i <= Math.min(maxPages, doc.numPages); i++) {
+    const page = await doc.getPage(i);
+    const v1 = page.getViewport({ scale: 1 });
+    const vp = page.getViewport({ scale: Math.min(3, 1600 / v1.width) });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    out.push(await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9)));
+  }
+  if (!out.length) throw new Error('PDF vide.');
+  return out;
+}
+
 /* ---------- Cadrage automatique des photos de pièces ---------- */
 /** Détecte la pièce sur la photo et la redresse. Renvoie { blob, quad, img } (blob = photo d'origine si rien n'est détecté). */
 async function cadrerPiece(fichier, paysage) {
@@ -840,7 +876,9 @@ function scannerCni() {
       const inp = e.target.closest('[data-photo]');
       if (!inp || !inp.files[0]) return;
       const cote = inp.dataset.photo.split(':')[1];
-      const c = await cadrerPiece(inp.files[0], true);
+      let f0 = inp.files[0];
+      if (estPdf(f0)) { $('#sc-etat', m.el).innerHTML = loading('Lecture du PDF…'); f0 = (await pdfEnImages(f0, 1))[0]; }
+      const c = await cadrerPiece(f0, true);
       fichiers[cote] = c.blob;
       const p = await compresserImage(c.blob, 600, 0.7);
       const img = $(`[data-preview="sc:${cote}"]`, m.el); img.src = p.preview; img.style.display = ''; img.closest('.ptile').classList.add('rempli');
@@ -1197,8 +1235,9 @@ async function compresserImage(file, max = 900, q = 0.72) {
 }
 
 /** Tuile photo (aperçu intégré). Les attributs data-photo / data-preview / data-photo-info sont lus par le formulaire. */
-const photoInput = (key, label, requis, cls = '') => `<label class="ptile ${cls}"><input type="file" accept="image/*" capture="environment" data-photo="${key}" hidden>
-  <img alt="" data-preview="${key}" style="display:none"><span class="ptile-vide">${ic('camera', 26)}<span>${esc(label)}${requis ? ' <span class="req">*</span>' : ''}</span></span>
+/* Pas d'attribut « capture » : le téléphone propose de prendre une photo OU de choisir une image / un PDF déjà enregistré. */
+const photoInput = (key, label, requis, cls = '') => `<label class="ptile ${cls}"><input type="file" accept="${cls === 'portrait' ? 'image/*' : 'image/*,application/pdf,.pdf'}" data-photo="${key}" hidden>
+  <img alt="" data-preview="${key}" style="display:none"><span class="ptile-vide">${ic('camera', 26)}<span>${esc(label)}${requis ? ' <span class="req">*</span>' : ''}</span><small>${cls === 'portrait' ? 'Photo ou galerie' : 'Photo, galerie ou PDF'}</small></span>
   <span class="ptile-info" data-photo-info="${key}"></span></label>`;
 
 /** Bloc d'un bénéficiaire, dans l'ordre de saisie : pièce d'identité (lue par OCR si CNI) → identité → contact → photo. */
@@ -1304,8 +1343,13 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
       const piece = /:(cni_recto|cni_verso|passeport|extrait_naissance)$/.test(key);
       const tuile = inp.closest('.ptile');
       const info = $(`[data-photo-info="${CSS.escape(key)}"]`);
-      let blob = fichier, c = null;
+      let blob = fichier, c = null, pagesSuivantes = [];
       try {
+        if (estPdf(fichier)) {
+          info.textContent = 'Lecture du PDF…';
+          const pages = await pdfEnImages(fichier, /cni_recto$/.test(key) ? 2 : 1);
+          fichier = blob = pages[0]; pagesSuivantes = pages.slice(1);
+        }
         if (piece) {
           info.textContent = 'Cadrage…';
           c = cadrage || await cadrerPiece(fichier, /cni/.test(key));
@@ -1322,6 +1366,11 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
         if (piece && c.img) tuile.insertAdjacentHTML('beforeend', `<button type="button" class="ptile-adj" data-ajuster="${esc(key)}">${ic('scan', 14)}<span>Ajuster</span></button>`);
       } catch (err) { toast(err.message, 'err'); return; }
       const m = key.match(/^(b\d+):cni_(recto|verso)$/);
+      // PDF de 2 pages choisi pour le recto : la 2e page devient le verso (s'il est vide)
+      if (m && m[2] === 'recto' && pagesSuivantes.length && !photos[`${m[1]}:cni_verso`]) {
+        const iv = $(`[data-photo="${CSS.escape(m[1] + ':cni_verso')}"]`);
+        if (iv) { await enregistrerPhoto(`${m[1]}:cni_verso`, pagesSuivantes[0], iv); return; }
+      }
       if (m) { (cniFichiers[m[1]] = cniFichiers[m[1]] || {})[m[2]] = blob; lireCni(inp.closest('[data-person]')); }
     }
     f.addEventListener('click', async (e) => {
