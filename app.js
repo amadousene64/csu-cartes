@@ -1476,7 +1476,7 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
       zone.innerHTML = remplis.length
         ? `<div class="ocr-ligne">${ic('scan', 18)}<span><b>Carte lue</b>${r.mrz_ok ? ' (zone codée vérifiée)' : ''} : ${remplis.join(', ')}${commune ? `, commune <b>${esc(commune)}</b>` : ''}. Vérifiez les champs surlignés.</span></div>
            ${manquants.length ? `<div class="small">À compléter : ${manquants.join(', ')}.${!r.nin && !f.verso ? ' Le <b>NIN</b> se trouve au <b>verso</b> : ajoutez la photo du verso pour le lire.' : ''}</div>` : ''}${ignores.length ? `<div class="small">Différent de votre saisie (conservée) : ${ignores.join(', ')}.</div>` : ''}
-           <button type="button" class="btn sm" data-relire>Relire la carte</button>`
+           <button type="button" class="btn sm" data-relire>Relire la carte</button>${diagOcr(r)}`
         : `<div class="ocr-ligne">${ic('scan', 18)}<span>Rien n'a pu être lu. Reprenez les photos bien à plat, cadrées sur la carte, sans reflet ni flou${!f.verso ? ' (le <b>verso</b> donne les meilleurs résultats)' : ''} – ou saisissez les informations.</span></div><button type="button" class="btn sm" data-relire>Relire la carte</button>`;
     } catch (e) {
       if (jeton !== f.jeton) return;
@@ -1509,6 +1509,13 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
     } catch (e) { zone.dataset.num = ''; }
   }
 
+  /** Texte brut lu sur la carte (repliable) : à envoyer au service informatique si une valeur est fausse. */
+  function diagOcr(r) {
+    const t = r && r._textes;
+    if (!t) return '';
+    const bloc = (titre, x) => (x && x.trim() ? `<b>${titre}</b>\n${esc(x.split('\n').filter((l) => l.trim()).slice(0, 40).join('\n'))}\n` : '');
+    return `<details class="small ocr-diag"><summary>Texte lu (diagnostic)</summary><pre>${bloc('Recto', t.recto)}${bloc('Verso', t.verso)}${bloc('Zone codée', t.mrz)}</pre></details>`;
+  }
   function communeDepuisAdresse(adresse) {
     const f = $('#rf'), a = ' ' + norm(adresse).replace(/[^a-z ]/g, ' ') + ' ';
     if (f.elements.commune.value) return '';
