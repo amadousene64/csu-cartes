@@ -125,7 +125,7 @@
       if (!m) continue;
       out.numero_document = m[2].replace(/</g, '');
       const opt = versChiffres(m[4].replace(/</g, ''));
-      const nin = opt.match(/[12]\d{12}/);
+      const nin = opt.match(/[12]\d{12,13}/);
       if (nin) out.nin = nin[0];
       break;
     }
@@ -166,9 +166,16 @@
     const lignesR = String(recto || '').split(/\n/).map((l) => l.trim()).filter(Boolean);
     const lignesV = String(verso || '').split(/\n/).map((l) => l.trim()).filter(Boolean);
     const r = {};
-    // NIN : 13 chiffres commençant par 1 ou 2 (espaces tolérés)
-    const ninM = sansAccents(tout).replace(/[OoQ]/g, '0').match(/(?:^|[^\d])([12](?:\s?\d){12})(?!\d)/m);
-    if (ninM) r.nin = ninM[1].replace(/\s/g, '');
+    // NIN (13 ou 14 chiffres, commence par 1 ou 2) : il figure au VERSO. Le numéro imprimé au recto est
+    // celui de la carte (n° de pièce), à ne pas confondre : on ne cherche donc le NIN que dans le texte du verso,
+    // d'abord à côté de son libellé, puis n'importe où sur le verso (hors zone codée, analysée à part).
+    const v = sansAccents(verso).toUpperCase().replace(/(\d)\s*[OQD]\s*(?=\d)/g, '$10').replace(/[OQ](?=\s?\d)/g, '0');
+    const versoSansMrz = v.split('\n').filter((l) => (l.match(/</g) || []).length < 3).join('\n');
+    const ninLib = versoSansMrz.match(/(?:\bNIN\b|IDENTIFICATION\s+NATIONALE|N\.?\s?I\.?\s?N)[^0-9]{0,30}([12](?:[\s.]?\d){12,13})(?!\d)/);
+    const ninAny = versoSansMrz.match(/(?:^|[^\d])([12](?:[\s.]?\d){12,13})(?!\d)/m);
+    if (ninLib) r.nin_libelle = ninLib[1].replace(/\D/g, '');
+    if (ninAny) r.nin_verso = ninAny[1].replace(/\D/g, '');
+    if (r.nin_libelle || r.nin_verso) r.nin = r.nin_libelle || r.nin_verso;
     // dates jj/mm/aaaa : la plus ancienne est la date de naissance
     const dates = [...sansAccents(recto).matchAll(/(\d{2})[\/.\- ](\d{2})[\/.\- ]((?:19|20)\d{2})/g)]
       .map((m) => `${m[3]}-${m[2]}-${m[1]}`).filter((d) => +d.slice(5, 7) >= 1 && +d.slice(5, 7) <= 12 && +d.slice(8) >= 1 && +d.slice(8) <= 31).sort();
@@ -183,7 +190,9 @@
       const m = apres.match(/(?:^|[^A-Z])([MF])(?![A-Z])/) || (lignesR[i + 1] ? sansAccents(lignesR[i + 1]).toUpperCase().match(/(?:^|[^A-Z])([MF])(?![A-Z])/) : null);
       if (m) r.sexe = m[1] === 'M' ? 'MASCULIN' : 'FEMININ';
     }
-    r.lieu_naissance = valeurApres(lignesR, /LIEU DE NAISSANCE|PLACE OF BIRTH|LIEU/, (v) => /^[A-Z][A-Z' \-/]{2,60}$/.test(v));
+    // lieu de naissance : première suite de mots (sans chiffres ni éléments parasites), sur la ligne du libellé ou la suivante
+    const lieu = (v) => (String(v || '').replace(/[^A-Z' \-]/g, ' ').replace(/\s+/g, ' ').trim().match(/^[A-Z][A-Z'\-]+(?: [A-Z][A-Z'\-]+){0,3}/) || [''])[0];
+    r.lieu_naissance = lieu(valeurApres(lignesR, /LIEU DE NAISSANCE|LIEU NAISSANCE|PLACE OF BIRTH|\bLIEU\b|\bNEE? A\b/, (v) => lieu(v).replace(/[^A-Z]/g, '').length >= 3));
     r.adresse = valeurApres(lignesV.concat(lignesR), /ADRESSE|ADDRESS|DOMICILE/, (v) => v.replace(/[^A-Z]/g, '').length >= 3);
     Object.keys(r).forEach((k) => { if (!r[k]) delete r[k]; });
     return r;
@@ -198,7 +207,10 @@
     });
     if (mrz.date_naissance) out.date_naissance = mrz.date_naissance;
     if (mrz.sexe) out.sexe = mrz.sexe;
-    if (!out.nin && mrz.nin) out.nin = mrz.nin;
+    // NIN : libellé « NIN » du verso, sinon nombre de 13-14 chiffres du verso, sinon zone codée
+    out.nin = txt.nin_libelle || txt.nin_verso || mrz.nin || '';
+    delete out.nin_libelle; delete out.nin_verso;
+    if (!out.nin) delete out.nin;
     if (mrz.numero_document) out.numero_document = mrz.numero_document;
     out.mrz_ok = !!mrz.mrz_ok;
     return out;
