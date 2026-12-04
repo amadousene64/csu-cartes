@@ -174,16 +174,31 @@
 
   const MOTS_LABELS = /\b(PRENOMS?|GIVEN|NAMES?|NOM|SURNAME|DATE|NAISSANCE|BIRTH|LIEU|PLACE|SEXE|SEX|TAILLE|HEIGHT|DELIVRANCE|ISSUE|EXPIRATION|EXPIRY|ADRESSE|ADDRESS|DOMICILE|CENTRE|NATIONALITE|DE|OF|DU|D)\b/g;
   /** Valeur d'un champ : texte restant sur la ligne du libellé, sinon ligne suivante. */
+  /**
+   * Nettoie une valeur lue : garde le premier bloc de texte (avant un grand espace ou un « | »),
+   * retire les mots contenant des chiffres et les fragments de 1-2 lettres en fin de ligne
+   * (bouts du fond imprimé de la carte : « AMADOU RE » → « AMADOU », « TATENE SERERES SE » → « TATENE SERERES »).
+   */
+  function nettoyerValeur(brut) {
+    const s = sansAccents(brut).toUpperCase().trim();
+    const bloc = s.split(/\s{2,}|\s*[|¦]\s*/).find((seg) => (seg.match(/[A-Z]/g) || []).length >= 2) || '';
+    let t = bloc.replace(/[^A-Z0-9' \-]/g, ' ').split(/\s+/).filter(Boolean).filter((x) => !/\d/.test(x));
+    while (t.length > 1 && t[0].replace(/[^A-Z]/g, '').length <= 1) t.shift();
+    while (t.length > 1 && t[t.length - 1].replace(/[^A-Z]/g, '').length <= 2 && t.slice(0, -1).join('').length >= 3) t.pop();
+    return t.join(' ').replace(/^[-' ]+|[-' ]+$/g, '');
+  }
+  /** Valeur d'un champ : texte restant sur la ligne du libellé, sinon l'une des 2 lignes suivantes. */
   function valeurApres(lignes, re, filtre) {
     for (let i = 0; i < lignes.length; i++) {
       const u = sansAccents(lignes[i]).toUpperCase();
       if (!re.test(u)) continue;
-      const reste = u.replace(re, ' ').replace(MOTS_LABELS, ' ').replace(/[^A-Z0-9' \-/]/g, ' ').replace(/\s+/g, ' ').trim();
-      if (filtre(reste)) return reste;
+      const reste = nettoyerValeur(u.replace(re, ' ').replace(MOTS_LABELS, ' '));
+      MOTS_LABELS.lastIndex = 0;
+      if (reste && filtre(reste)) return reste;
       for (let k = i + 1; k < Math.min(i + 3, lignes.length); k++) {
-        const v = sansAccents(lignes[k]).toUpperCase().replace(/[^A-Z0-9' \-/]/g, ' ').replace(/\s+/g, ' ').trim();
-        if (filtre(v) && !MOTS_LABELS.test(v.replace(/[^A-Z ]/g, ''))) { MOTS_LABELS.lastIndex = 0; return v; }
-        MOTS_LABELS.lastIndex = 0;
+        const v = nettoyerValeur(lignes[k]);
+        const estLibelle = /\b(PRENOMS?|GIVEN|SURNAME|NOM|NAISSANCE|BIRTH|LIEU|SEXE|TAILLE|DELIVRANCE|EXPIRATION|ADRESSE|DOMICILE|CENTRE|ENREGISTREMENT|CARTE|IDENTITE)\b/.test(v);
+        if (v && filtre(v) && !estLibelle) return v;
       }
     }
     return '';
