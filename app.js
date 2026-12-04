@@ -749,6 +749,62 @@ VIEWS['mes-cartes'] = async (el, param) => {
   }
 };
 
+/* ---------- Cadrage automatique des photos de pièces ---------- */
+/** Détecte la pièce sur la photo et la redresse. Renvoie { blob, quad, img } (blob = photo d'origine si rien n'est détecté). */
+async function cadrerPiece(fichier, paysage) {
+  if (!window.Cadrage) return { blob: fichier, quad: null, img: null };
+  try {
+    const img = await Cadrage.chargerImage(fichier);
+    const quad = Cadrage.detecter(img);
+    if (!quad) return { blob: fichier, quad: null, img };
+    return { blob: await Cadrage.versBlob(Cadrage.redresser(img, quad, { paysage })), quad, img };
+  } catch (e) { return { blob: fichier, quad: null, img: null }; }
+}
+/** Cadrage à la main : l'agent déplace les 4 coins. Résout avec { blob, quad }, { blob: null } (photo entière) ou undefined (annulé). */
+function ajusterCadrage(img, quad, paysage) {
+  return new Promise((resolve) => {
+    const W = img.naturalWidth, H = img.naturalHeight;
+    let q = quad ? quad.map((p) => p.slice()) : [[W * 0.08, H * 0.08], [W * 0.92, H * 0.08], [W * 0.92, H * 0.92], [W * 0.08, H * 0.92]];
+    let fini = false;
+    const m = modal({
+      title: 'Ajuster le cadrage', wide: true,
+      body: `<p class="muted small" style="margin-top:0">Faites glisser les 4 coins sur les angles de la pièce.</p>
+        <div class="adj"><canvas></canvas><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polygon points="" /></svg>
+        ${[0, 1, 2, 3].map((i) => `<span class="adj-pt" data-i="${i}"></span>`).join('')}</div>`,
+      foot: '<button class="btn" id="adj-entier">Garder la photo entière</button><button class="btn primary" id="adj-ok">Valider le cadrage</button>',
+    });
+    const zone = $('.adj', m.el), poly = $('polygon', m.el);
+    const cv = $('.adj canvas', m.el), ke = Math.min(1, 1200 / Math.max(W, H));
+    cv.width = Math.round(W * ke); cv.height = Math.round(H * ke); cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    const dessiner = () => {
+      poly.setAttribute('points', q.map((p) => p.join(',')).join(' '));
+      $$('.adj-pt', m.el).forEach((s) => { const p = q[s.dataset.i]; s.style.left = (p[0] / W) * 100 + '%'; s.style.top = (p[1] / H) * 100 + '%'; });
+    };
+    dessiner();
+    $$('.adj-pt', m.el).forEach((s) => {
+      s.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); s.setPointerCapture(e.pointerId);
+        const bouger = (ev) => {
+          const r = zone.getBoundingClientRect();
+          q[s.dataset.i] = [Math.max(0, Math.min(W, ((ev.clientX - r.left) / r.width) * W)), Math.max(0, Math.min(H, ((ev.clientY - r.top) / r.height) * H))];
+          dessiner();
+        };
+        const fin = () => { s.removeEventListener('pointermove', bouger); s.removeEventListener('pointerup', fin); s.removeEventListener('pointercancel', fin); };
+        s.addEventListener('pointermove', bouger); s.addEventListener('pointerup', fin); s.addEventListener('pointercancel', fin);
+      });
+    });
+    const obs = new MutationObserver(() => { if (!m.el.isConnected) { obs.disconnect(); if (!fini) { fini = true; resolve(undefined); } } });
+    obs.observe($('#modal-root'), { childList: true });
+    $('#adj-entier', m.el).onclick = () => { fini = true; m.close(); resolve({ blob: null, quad: null }); };
+    $('#adj-ok', m.el).onclick = async (e) => {
+      await run(e.target, async () => {
+        const blob = await Cadrage.versBlob(Cadrage.redresser(img, q, { paysage }));
+        fini = true; m.close(); resolve({ blob, quad: q });
+      });
+    };
+  });
+}
+
 /* ---------- Scanner une CNI (retrouver une carte par le NIN) ---------- */
 /** Ouvre une fenêtre de prise de photo de la CNI ; résout avec { nin, nom, prenom, date_naissance } ou null. */
 function scannerCni() {
@@ -784,8 +840,9 @@ function scannerCni() {
       const inp = e.target.closest('[data-photo]');
       if (!inp || !inp.files[0]) return;
       const cote = inp.dataset.photo.split(':')[1];
-      fichiers[cote] = inp.files[0];
-      const p = await compresserImage(inp.files[0], 600, 0.7);
+      const c = await cadrerPiece(inp.files[0], true);
+      fichiers[cote] = c.blob;
+      const p = await compresserImage(c.blob, 600, 0.7);
       const img = $(`[data-preview="sc:${cote}"]`, m.el); img.src = p.preview; img.style.display = ''; img.closest('.ptile').classList.add('rempli');
       lire();
     });
@@ -1172,7 +1229,8 @@ function blocBeneficiaire(id, { estAdh, parrainage, type }) {
 VIEWS['nouvelle-reclamation'] = async (el) => {
   let type = '';
   const photos = {};
-  const cniFichiers = {}; // id de personne -> { recto, verso } (fichiers d'origine, pour l'OCR)
+  const cniFichiers = {}; // id de personne -> { recto, verso } (photos cadrées, pour l'OCR)
+  const originaux = {}; // clé photo -> { fichier, img, quad } (pour réajuster le cadrage)
   let n = 0;
   const regions = (CFG.REGIONS_ACTIVES && CFG.REGIONS_ACTIVES.length) ? CFG.REGIONS_ACTIVES : Object.keys(REF.departements_par_region).sort();
   el.innerHTML = `<div class="page-head"><div><h1>Nouvelle réclamation</h1><div class="muted">Mêmes champs et mêmes règles que les formulaires Kobo. Avec une CNI, photographiez le recto et le verso : les informations sont lues automatiquement.</div></div></div>
@@ -1238,18 +1296,46 @@ VIEWS['nouvelle-reclamation'] = async (el) => {
       if (e.target.matches('select.ocr')) e.target.classList.remove('ocr');
       const inp = e.target.closest('[data-photo]');
       if (!inp || !inp.files[0]) return;
-      const key = inp.dataset.photo, fichier = inp.files[0];
+      const key = inp.dataset.photo;
+      await enregistrerPhoto(key, inp.files[0], inp);
+    });
+    /** Photo choisie : les pièces (CNI, passeport, extrait) sont cadrées automatiquement, puis compressées ; la CNI est lue. */
+    async function enregistrerPhoto(key, fichier, inp, cadrage) {
+      const piece = /:(cni_recto|cni_verso|passeport|extrait_naissance)$/.test(key);
+      const tuile = inp.closest('.ptile');
+      const info = $(`[data-photo-info="${CSS.escape(key)}"]`);
+      let blob = fichier, c = null;
       try {
-        const p = await compresserImage(fichier, key.endsWith(':photo') ? 900 : 1400, key.endsWith(':photo') ? 0.72 : 0.75);
+        if (piece) {
+          info.textContent = 'Cadrage…';
+          c = cadrage || await cadrerPiece(fichier, /cni/.test(key));
+          blob = c.blob || fichier;
+          originaux[key] = { fichier, img: c.img, quad: c.quad };
+        }
+        const p = await compresserImage(blob, key.endsWith(':photo') ? 900 : 1400, key.endsWith(':photo') ? 0.72 : 0.75);
         photos[key] = p;
         const img = $(`[data-preview="${CSS.escape(key)}"]`); img.src = p.preview; img.style.display = '';
-        img.closest('.ptile').classList.add('rempli');
-        $(`[data-photo-info="${CSS.escape(key)}"]`).textContent = `${p.taille} Ko · changer`;
+        tuile.classList.add('rempli');
+        tuile.classList.toggle('a-cadrer', piece && !c.quad && !(cadrage && cadrage.blob === null));
+        info.textContent = piece ? `${c.quad ? 'Cadrée' : 'Non cadrée'} · ${p.taille} Ko` : `${p.taille} Ko · changer`;
+        $('.ptile-adj', tuile)?.remove();
+        if (piece && c.img) tuile.insertAdjacentHTML('beforeend', `<button type="button" class="ptile-adj" data-ajuster="${esc(key)}">${ic('scan', 14)}<span>Ajuster</span></button>`);
       } catch (err) { toast(err.message, 'err'); return; }
       const m = key.match(/^(b\d+):cni_(recto|verso)$/);
-      if (m) { (cniFichiers[m[1]] = cniFichiers[m[1]] || {})[m[2]] = fichier; lireCni(inp.closest('[data-person]')); }
-    });
-    f.addEventListener('click', (e) => {
+      if (m) { (cniFichiers[m[1]] = cniFichiers[m[1]] || {})[m[2]] = blob; lireCni(inp.closest('[data-person]')); }
+    }
+    f.addEventListener('click', async (e) => {
+      const adj = e.target.closest('[data-ajuster]');
+      if (adj) {
+        e.preventDefault(); e.stopPropagation(); // ne pas rouvrir l'appareil photo
+        const key = adj.dataset.ajuster, o = originaux[key];
+        if (!o || !o.img) return;
+        const r = await ajusterCadrage(o.img, o.quad, /cni/.test(key));
+        if (r === undefined) return;
+        const inp = $(`[data-photo="${CSS.escape(key)}"]`);
+        await enregistrerPhoto(key, o.fichier, inp, { blob: r.blob, quad: r.quad, img: o.img });
+        return;
+      }
       const relire = e.target.closest('[data-relire]');
       if (relire) { lireCni(relire.closest('[data-person]')); return; }
       const del = e.target.closest('[data-del]');
