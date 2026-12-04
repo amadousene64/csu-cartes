@@ -87,7 +87,7 @@ h3 { font-size: 15px; margin: 0 0 8px; }
 .field { display: flex; flex-direction: column; gap: 4px; margin-bottom: 12px; }
 .field label { font-weight: 500; font-size: 13px; color: var(--gris-700); }
 .field .req { color: var(--rouge); }
-input[type=text], input[type=password], input[type=date], input[type=tel], input[type=search], select, textarea {
+input[type=text], input[type=password], input[type=date], input[type=tel], input[type=search], input[type=number], select, textarea {
   border: 1px solid var(--gris-300); border-radius: 8px; padding: 8px 10px; background: var(--blanc); width: 100%; min-width: 0;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid rgba(15,107,60,.25); border-color: var(--vert); }
@@ -206,7 +206,7 @@ dl.kv dd { margin: 0; font-weight: 500; }
 
 @media (max-width: 700px) {
   .show-mobile { display: inline-flex !important; }
-  input[type=text], input[type=password], input[type=date], input[type=tel], input[type=search], select, textarea { font-size: 16px; } /* évite le zoom iOS */
+  input[type=text], input[type=password], input[type=date], input[type=tel], input[type=search], input[type=number], select, textarea { font-size: 16px; } /* évite le zoom iOS */
   input[type=checkbox] { width: 22px; height: 22px; }
   h1 { font-size: 19px; }
   .card { padding: 14px; }
@@ -465,3 +465,12 @@ input.ocr, select.ocr { background: #fff8d6 !important; border-color: #e3b400 !i
   .ptile.portrait { width: 112px; height: 140px; }
   .ptile.doc:only-child { width: 100%; }
 }
+
+/* ===== v11 : doublons, scanner, maintenance ===== */
+.doublon ul { margin: 6px 0; padding-left: 18px; }
+.doublon li { margin: 3px 0; }
+.switch-l { display: flex; align-items: center; gap: 10px; font-weight: 600; padding-top: 22px; }
+.switch-l input { width: 20px; height: 20px; }
+.recherche-box .btn { white-space: nowrap; }
+@media (max-width: 700px) { .switch-l { padding-top: 0; } }
+.card > h2:has(> .ic) { display: flex; align-items: center; gap: 8px; }
