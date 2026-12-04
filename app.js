@@ -4,6 +4,7 @@
 const CFG = window.CMU_CONFIG || {};
 const MDP_DEFAUT = CFG.MDP_DEFAUT || 'passer';
 const S = {
+  routeSeq: 0,
   token: localStorage.getItem('cmu_token') || '',
   user: JSON.parse(localStorage.getItem('cmu_user') || 'null'),
   notif: { non_lues: 0, items: [] },
@@ -545,16 +546,21 @@ async function route() {
   const titre = (MENUS[S.user.role].find((m) => m[0] === v) || [, 'Réclamation'])[1];
   $('#page-title').textContent = titre;
   $('#notif-panel').innerHTML = '';
-  const el = $('#view');
+  // chaque page s'affiche dans un conteneur neuf : une page précédente encore en chargement (serveur lent)
+  // écrit dans son ancien conteneur, détaché, et ses erreurs éventuelles sont ignorées
+  const seq = ++S.routeSeq;
+  const el = document.createElement('div');
+  $('#view').replaceChildren(el);
   el.innerHTML = loading();
   try { await VIEWS[v](el, decodeURIComponent(param)); }
   catch (e) {
+    if (seq !== S.routeSeq || !el.isConnected) return; // on a changé de page entre-temps
     console.error(e);
     const tech = (e instanceof TypeError || e instanceof ReferenceError || e instanceof SyntaxError) && e.stack ? `<details class="small" style="margin-top:8px"><summary>Détails techniques (à transmettre au service informatique)</summary><pre style="white-space:pre-wrap;font-size:12px">${esc(String(e.stack).split('\n').slice(0, 6).join('\n'))}\nVersion : ${esc(VERSION_APP)} · ${esc(navigator.userAgent)}</pre></details>` : '';
     el.innerHTML = `<div class="alert err">${esc(e.message)}<div style="margin-top:8px"><button class="btn sm" onclick="location.reload()">Recharger la page</button></div>${tech}</div>`;
   }
 }
-const VERSION_APP = '2026-12-04';
+const VERSION_APP = '2026-12-04b';
 
 /* ===================== Vues ===================== */
 const VIEWS = {};
@@ -565,6 +571,7 @@ const pct = (a, b) => (b ? Math.round((a / b) * 100) + ' %' : '—');
 
 VIEWS.dashboard = async (el) => {
   const d = await api('tableau.bord');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   const u = S.user;
   let html = (!estInstallee() && localStorage.getItem('cmu_install_ferme') !== '1' && window.matchMedia('(max-width: 860px)').matches)
     ? `<div class="install-banner install-btn" id="install-banner"><img src="img/icon-192.png" alt=""><div><b>Installez l'application</b><div class="small">Accès direct depuis l'écran d'accueil, en plein écran.</div></div>
@@ -669,7 +676,9 @@ VIEWS.dashboard = async (el) => {
 /* ---------- Agent : mes cartes ---------- */
 VIEWS['mes-cartes'] = async (el, param) => {
   let cartes = await api('cartes.liste');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   const bord = await api('tableau.bord').catch(() => null);
+  if (!el.isConnected) return; // page quittée pendant le chargement
   const nbArch = bord && bord.cartes ? bord.cartes.archivees || 0 : 0;
   const onglets = [
     ['REMISE_AGENT', 'Reçues – à remettre'], ['PRODUITE', 'Produites – pas encore reçues'], ['REMISE_BENEFICIAIRE', 'Remises aux bénéficiaires'], ['', 'Toutes'],
@@ -833,6 +842,7 @@ VIEWS.inconnues = async (el) => {
   el.innerHTML = `<div class="page-head"><div><h1>Cartes « Inconnu »</h1>
     <div class="muted">Bénéficiaires dont l'agent n'est pas connu. Agents et TSI : si vous les reconnaissez, attribuez-les-vous. L'agent de distribution saura qu'il doit vous les remettre.</div></div></div><div id="tbl"></div>`;
   const rows = await api('cartes.inconnues');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   const t = dataTable($('#tbl'), {
     rows, selectable: true, placeholder: 'Rechercher un nom, un code d\'immatriculation, un n° de carte…',
     searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'telephone', 'date_naissance'],
@@ -854,6 +864,7 @@ VIEWS.inconnues = async (el) => {
 /* ---------- Distribution ---------- */
 VIEWS.distribution = async (el, param) => {
   const f = await api('cartes.filtres');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   let source = param || (f.agents[0] ? 'agent:' + f.agents[0].id : 'tout');
   let statut = 'PRODUITE';
   const opt = (v, l) => `<option value="${esc(v)}" ${v === source ? 'selected' : ''}>${esc(l)}</option>`;
@@ -978,6 +989,7 @@ VIEWS.distribution = async (el, param) => {
 /* ---------- Import de la production ---------- */
 VIEWS.import = async (el) => {
   const [users, param] = await Promise.all([api('utilisateurs.liste'), api('import.parametres').catch(() => ({ feuilles_inconnu: [] }))]);
+  if (!el.isConnected) return; // page quittée pendant le chargement
   const agents = users.filter((u) => u.role === 'AGENT');
   const idx = {}, parTel = {};
   const tel9 = (t) => { const d = String(t || '').replace(/\D/g, ''); return d.length >= 9 ? d.slice(-9) : ''; };
@@ -1100,6 +1112,7 @@ VIEWS.import = async (el) => {
 
 VIEWS.lots = async (el) => {
   const lots = await api('lots.liste');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   el.innerHTML = '<div class="page-head"><h1>Historique des imports</h1></div><div class="card" id="tbl"></div>';
   dataTable($('#tbl'), {
     rows: lots, columns: [{ label: 'Date', render: (r) => fmtDate(r.date_import, 1) }, { key: 'nom_fichier', label: 'Fichier' }, { key: 'importe_par', label: 'Importé par' },
@@ -1554,6 +1567,7 @@ const searchRec = ['numero', 'agent_nom', 'commune', 'tsi_nom', 'mutuelle', 'num
 
 VIEWS['mes-reclamations'] = async (el) => {
   const rows = await api('reclamations.liste');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   el.innerHTML = `<div class="page-head"><div><h1>Mes réclamations</h1><div class="muted">Suivez le traitement de vos réclamations par les TSI.</div></div>
     <a class="btn primary" href="#/nouvelle-reclamation">+ Nouvelle réclamation</a></div><div class="card" id="tbl"></div>`;
   dataTable($('#tbl'), { rows, columns: colsRec(false, false), searchKeys: searchRec, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; }, emptyText: 'Aucune réclamation envoyée.' });
@@ -1588,7 +1602,9 @@ async function transfererReclamations(ids, titre) {
 
 VIEWS['a-traiter'] = async (el) => {
   let rows = await api('reclamations.liste');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   const moi = await api('auth.moi');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   S.user = moi; localStorage.setItem('cmu_user', JSON.stringify(moi));
   let onglet = 'ouvertes';
   el.innerHTML = `<div class="page-head"><div><h1>Réclamations à traiter</h1><div class="muted">Les réclamations vous sont réparties automatiquement et équitablement.</div></div></div>
@@ -1651,6 +1667,7 @@ VIEWS['a-traiter'] = async (el) => {
 
 VIEWS.reclamations = async (el) => {
   const [users] = await Promise.all([api('utilisateurs.liste')]);
+  if (!el.isConnected) return; // page quittée pendant le chargement
   const tsis = users.filter((u) => u.role === 'TSI');
   el.innerHTML = `<div class="page-head"><div><h1>Réclamations</h1></div><div class="btn-row">
       <button class="btn" id="redis">Répartir les non affectées</button><a class="btn primary" href="#/export">Exporter avec photos</a></div></div>
@@ -1674,6 +1691,7 @@ const dateAff = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(d || '') ? d.slice(8, 10) + '
 
 VIEWS.reclamation = async (el, id) => {
   const d = await api('reclamations.detail', { id, avec_photos: true });
+  if (!el.isConnected) return; // page quittée pendant le chargement
   const r = d.reclamation;
   const peutTraiter = S.user.role === 'ADMIN' || (S.user.role === 'TSI' && r.tsi_id === S.user.id);
   const retour = S.user.role === 'AGENT' ? '#/mes-reclamations' : S.user.role === 'TSI' ? '#/a-traiter' : '#/reclamations';
@@ -2216,6 +2234,7 @@ function importerUtilisateurs(apresImport) {
 /* ---------- Utilisateurs ---------- */
 VIEWS.utilisateurs = async (el) => {
   let users = await api('utilisateurs.liste');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   el.innerHTML = `<div class="page-head"><div><h1>Utilisateurs</h1><div class="muted">Pour un agent, le « nom de la feuille Excel » doit être identique au nom de sa feuille dans le fichier de production.</div></div>
     <div class="btn-row"><button class="btn" id="imp-users">${ic('upload', 18)}<span>Importer des utilisateurs</span></button><button class="btn primary" id="new">+ Nouvel utilisateur</button></div></div><div class="card" id="tbl"></div>`;
   const t = dataTable($('#tbl'), {
@@ -2276,6 +2295,7 @@ VIEWS.utilisateurs = async (el) => {
 
 VIEWS.historique = async (el) => {
   const rows = await api('historique.liste');
+  if (!el.isConnected) return; // page quittée pendant le chargement
   el.innerHTML = '<div class="page-head"><h1>Journal d\'activité</h1><span class="muted">300 dernières actions</span></div><div class="card" id="tbl"></div>';
   dataTable($('#tbl'), { rows, columns: [{ label: 'Date', render: (r) => fmtDate(r.date, 1) }, { key: 'utilisateur_nom', label: 'Utilisateur' },
     { key: 'action', label: 'Action' }, { key: 'cible', label: 'Cible' }, { key: 'details', label: 'Détails' }] });
