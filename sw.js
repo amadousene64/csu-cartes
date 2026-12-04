@@ -1,7 +1,7 @@
 /* Service worker SEN-CSU : rend l'application installable et accélère le chargement.
    Les données (API Apps Script) ne sont JAMAIS mises en cache : elles viennent toujours du serveur. */
-const VERSION = 'sen-csu-v9';
-const COQUILLE = ['/', '/index.html', '/app.js', '/styles.css', '/config.js', '/referentiel.js', '/ocr-cni.js', '/manifest.json',
+const VERSION = 'sen-csu-v10';
+const COQUILLE = ['/', '/index.html', '/app.js', '/styles.css', '/config.js', '/referentiel.js', '/ocr-cni.js', '/cadrage.js', '/manifest.json',
   '/img/logo-sen-csu.png', '/img/logo-sen-csu-carre.jpg', '/img/icon-192.png', '/img/favicon.png'];
 
 self.addEventListener('install', (e) => {
