@@ -245,17 +245,38 @@
   }
 
   /** Fusion : la MRZ (contrôlée) prime pour la date et le sexe ; le recto pour les noms accentués s'ils concordent. */
-  function fusionner(mrz, txt) {
+  const MOTS_CARTE = new Set(['REPUBLIQUE', 'SENEGAL', 'CARTE', 'IDENTITE', 'CEDEAO', 'ECOWAS', 'IDENTITY', 'CARD', 'BILHETE', 'IDENTIDADE', 'PRENOMS', 'PRENOM',
+    'NOM', 'DATE', 'NAISSANCE', 'SEXE', 'TAILLE', 'LIEU', 'DELIVRANCE', 'EXPIRATION', 'CENTRE', 'ENREGISTREMENT', 'ADRESSE', 'DOMICILE', 'DE', 'DU', 'LA', 'CM']);
+  function lev(a, b) {
+    const d = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 1; j <= b.length; j++) d[0][j] = j;
+    for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    return d[a.length][b.length];
+  }
+  /**
+   * Corrige un nom lu dans la zone codée (souvent abîmée : fissure, usure) avec les mots du recto :
+   * chaque mot est remplacé par le mot du recto le plus proche (1 lettre d'écart, 2 pour les mots longs).
+   * Ex. : zone codée « SEIE » / « AMADOUS », recto « SENE » / « AMADOU » → SENE / AMADOU.
+   */
+  function corrigerParRecto(valeur, texteRecto) {
+    if (!valeur || !texteRecto) return valeur;
+    const mots = [...new Set(sansAccents(texteRecto).toUpperCase().split(/[^A-Z'\-]+/).filter((m) => m.length >= 2 && !MOTS_CARTE.has(m)))];
+    return valeur.split(' ').map((tok) => {
+      if (mots.includes(tok)) return tok;
+      const max = tok.length >= 7 ? 2 : 1;
+      let best = null, bd = 99;
+      for (const m of mots) { if (Math.abs(m.length - tok.length) > max) continue; const dd = lev(tok, m); if (dd < bd) { bd = dd; best = m; } }
+      return best && bd <= max ? best : tok;
+    }).join(' ');
+  }
+
+  function fusionner(mrz, txt, texteRecto) {
     const out = Object.assign({}, txt);
     const n = (s) => sansAccents(s).toUpperCase().replace(/[^A-Z]/g, '');
     // le recto (gros caractères, accents) est préféré s'il ressemble à la zone codée (≤ 2 lettres d'écart) ;
     // sinon la zone codée. Ex. : zone codée lue « AMADOUS » / recto « AMADOU » → AMADOU.
-    const lev = (a, b) => { const d = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 1; j <= b.length; j++) d[0][j] = j;
-      for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-      return d[a.length][b.length]; };
     ['nom', 'prenom'].forEach((k) => {
       if (!mrz[k]) return;
-      if (!txt[k] || lev(n(txt[k]), n(mrz[k])) > Math.max(2, Math.floor(n(mrz[k]).length / 3))) out[k] = mrz[k];
+      if (!txt[k] || lev(n(txt[k]), n(mrz[k])) > Math.max(2, Math.floor(n(mrz[k]).length / 3))) out[k] = corrigerParRecto(mrz[k], texteRecto);
     });
     if (mrz.date_naissance) out.date_naissance = mrz.date_naissance;
     if (mrz.sexe) out.sexe = mrz.sexe;
@@ -304,7 +325,7 @@
         }
       }
       const mrz = analyserMrz(`${tMrz}\n${tVerso}\n${tRecto}`);
-      return Object.assign(fusionner(mrz, analyserTextes(tRecto, tVerso)), { _textes: { recto: tRecto, verso: tVerso, mrz: tMrz } });
+      return Object.assign(fusionner(mrz, analyserTextes(tRecto, tVerso), tRecto), { _textes: { recto: tRecto, verso: tVerso, mrz: tMrz } });
     });
     file = travail.catch(() => {});
     return travail;
