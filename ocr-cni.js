@@ -70,6 +70,35 @@
     return c;
   }
 
+  /**
+   * Binarisation adaptative (canal le plus sombre, seuil local) : efface les fonds imprimés (guillochis de la CNI)
+   * et les ombres, ne garde que le texte foncé. Testé sur une vraie CNI CEDEAO, y compris avec une ombre.
+   */
+  function binariser(img, largeur = 2000, ratio = 0.75) {
+    const W0 = img.naturalWidth || img.width, H0 = img.naturalHeight || img.height;
+    const w = largeur, h = Math.round(H0 * (largeur / W0));
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h), p = d.data;
+    const v = new Float32Array(w * h);
+    for (let i = 0, j = 0; i < p.length; i += 4, j++) v[j] = Math.min(p[i], p[i + 1], p[i + 2]);
+    const I = new Float64Array((w + 1) * (h + 1));
+    for (let y = 0; y < h; y++) { let s2 = 0; for (let x = 0; x < w; x++) { s2 += v[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + s2; } }
+    const r = Math.round(w / 24);
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+        const m = (I[y1 * (w + 1) + x1] - I[y0 * (w + 1) + x1] - I[y1 * (w + 1) + x0] + I[y0 * (w + 1) + x0]) / ((x1 - x0) * (y1 - y0));
+        const j = y * w + x, o = v[j] < m * ratio ? 0 : 255;
+        p[j * 4] = p[j * 4 + 1] = p[j * 4 + 2] = o;
+      }
+    }
+    ctx.putImageData(d, 0, 0);
+    return c;
+  }
+
   async function texte(w, canvas, params) {
     await w.setParameters(Object.assign({ tessedit_char_whitelist: '', tessedit_pageseg_mode: '3', preserve_interword_spaces: '1' }, params || {}));
     const r = await w.recognize(canvas);
@@ -171,10 +200,12 @@
     // d'abord à côté de son libellé, puis n'importe où sur le verso (hors zone codée, analysée à part).
     const v = sansAccents(verso).toUpperCase().replace(/(\d)\s*[OQD]\s*(?=\d)/g, '$10').replace(/[OQ](?=\s?\d)/g, '0');
     const versoSansMrz = v.split('\n').filter((l) => (l.match(/</g) || []).length < 3).join('\n');
-    const ninLib = versoSansMrz.match(/(?:\bNIN\b|IDENTIFICATION\s+NATIONALE|N\.?\s?I\.?\s?N)[^0-9]{0,30}([12](?:[\s.]?\d){12,13})(?!\d)/);
-    const ninAny = versoSansMrz.match(/(?:^|[^\d])([12](?:[\s.]?\d){12,13})(?!\d)/m);
-    if (ninLib) r.nin_libelle = ninLib[1].replace(/\D/g, '');
-    if (ninAny) r.nin_verso = ninAny[1].replace(/\D/g, '');
+    // format du NIN : 1 chiffre (1/2) + 3 chiffres + année (19xx/20xx) + 5 chiffres, ex. 1 673 1995 00639
+    const RE_NIN = /[12]\d{3}(?:19|20)\d{2}\d{5}/;
+    const ninDans = (t) => { const m = String(t || '').replace(/[^\d]/g, '').match(RE_NIN); return m ? m[0] : ''; };
+    const lib = versoSansMrz.match(/(?:\bNIN\b|IDENTIFICATION\s+NATIONALE|N\.?\s?I\.?\s?N)([^\n]*)(?:\n([^\n]*))?/);
+    if (lib) r.nin_libelle = ninDans(lib[1]) || ninDans(lib[2]);
+    for (const l of versoSansMrz.split('\n')) { const n = ninDans(l); if (n) { r.nin_verso = n; break; } }
     if (r.nin_libelle || r.nin_verso) r.nin = r.nin_libelle || r.nin_verso;
     // dates jj/mm/aaaa : la plus ancienne est la date de naissance
     const dates = [...sansAccents(recto).matchAll(/(\d{2})[\/.\- ](\d{2})[\/.\- ]((?:19|20)\d{2})/g)]
@@ -202,8 +233,14 @@
   function fusionner(mrz, txt) {
     const out = Object.assign({}, txt);
     const n = (s) => sansAccents(s).toUpperCase().replace(/[^A-Z]/g, '');
+    // le recto (gros caractères, accents) est préféré s'il ressemble à la zone codée (≤ 2 lettres d'écart) ;
+    // sinon la zone codée. Ex. : zone codée lue « AMADOUS » / recto « AMADOU » → AMADOU.
+    const lev = (a, b) => { const d = Array.from({ length: a.length + 1 }, (_, i) => [i]); for (let j = 1; j <= b.length; j++) d[0][j] = j;
+      for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      return d[a.length][b.length]; };
     ['nom', 'prenom'].forEach((k) => {
-      if (mrz[k] && (!txt[k] || !(n(txt[k]).startsWith(n(mrz[k]).slice(0, 4)) || n(mrz[k]).startsWith(n(txt[k]).slice(0, 4))))) out[k] = mrz[k];
+      if (!mrz[k]) return;
+      if (!txt[k] || lev(n(txt[k]), n(mrz[k])) > Math.max(2, Math.floor(n(mrz[k]).length / 3))) out[k] = mrz[k];
     });
     if (mrz.date_naissance) out.date_naissance = mrz.date_naissance;
     if (mrz.sexe) out.sexe = mrz.sexe;
@@ -234,7 +271,7 @@
         etape = 'Lecture de la zone codée du verso…';
         tMrz = await texte(w, preparer(img, [0.5, 1], 2000), { tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<', tessedit_pageseg_mode: '6' });
         etape = 'Lecture du verso…';
-        tVerso = await texte(w, preparer(img));
+        tVerso = await texte(w, binariser(img));
         // carte photographiée à l'envers : on retente sur le haut de l'image
         if (!lignesMrz(tMrz).length && !lignesMrz(tVerso).length) {
           tMrz = await texte(w, preparer(img, [0, 0.5], 2000), { tessedit_char_whitelist: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<', tessedit_pageseg_mode: '6' });
@@ -243,7 +280,13 @@
       if (recto) {
         const img = await chargerImage(recto);
         etape = 'Lecture du recto…';
-        tRecto = await texte(w, preparer(img));
+        tRecto = await texte(w, binariser(img));
+        // si l'essentiel manque, seconde lecture avec l'ancien traitement (contraste) et on complète
+        const a = analyserTextes(tRecto, '');
+        if (!a.lieu_naissance || !a.prenom || !a.nom) {
+          etape = 'Seconde lecture du recto…';
+          tRecto += '\n' + await texte(w, preparer(img));
+        }
       }
       const mrz = analyserMrz(`${tMrz}\n${tVerso}\n${tRecto}`);
       return Object.assign(fusionner(mrz, analyserTextes(tRecto, tVerso)), { _textes: { recto: tRecto, verso: tVerso, mrz: tMrz } });
