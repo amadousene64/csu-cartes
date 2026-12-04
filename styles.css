@@ -474,3 +474,10 @@ input.ocr, select.ocr { background: #fff8d6 !important; border-color: #e3b400 !i
 .recherche-box .btn { white-space: nowrap; }
 @media (max-width: 700px) { .switch-l { padding-top: 0; } }
 .card > h2:has(> .ic) { display: flex; align-items: center; gap: 8px; }
+
+/* ===== v12 : adhérent repris de la base SEN-CSU ===== */
+.attente-recherche .sous-bloc { display: none; }
+.attente-msg { display: flex; gap: 10px; align-items: flex-start; padding: 14px; color: var(--gris-500); font-size: 14px; }
+.attente-msg .ic { flex: none; margin-top: 1px; }
+input.verrou, select.verrou { background: var(--gris-100) !important; color: var(--gris-700) !important; border-style: dashed !important; opacity: 1; }
+select.verrou:disabled { -webkit-text-fill-color: var(--gris-700); }
