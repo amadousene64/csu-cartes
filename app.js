@@ -187,7 +187,7 @@ function exporterXlsx(nomFichier, lignes, feuille = 'Données') {
 
 const carteExportRow = (c) => ({
   'N° carte': c.numero_carte, 'Code immatriculation': c.code_immatriculation, 'Code famille': c.code_famille, 'Bénéficiaire': c.nom_complet, 'Sexe': c.sexe, 'Date de naissance': c.date_naissance,
-  'Qualité': c.qualite, 'Commune': c.commune, 'Téléphone': c.telephone, 'Feuille d\'origine': c.agent_feuille,
+  'Qualité': c.qualite, 'Commune': c.commune, 'Téléphone': c.telephone, 'Date d\'enregistrement': fmtDate(c.date_enregistrement), 'Feuille d\'origine': c.agent_feuille,
   'Agent': c.agent_nom, 'Auto-attribuée par': c.attribue_par, 'Statut': (LIB.carte[c.statut] || [c.statut])[0],
   'Date production': fmtDate(c.date_production), 'Date remise agent': fmtDate(c.date_remise_agent),
   'Date remise bénéficiaire': fmtDate(c.date_remise_benef), 'Observation': c.observation,
@@ -687,11 +687,11 @@ VIEWS['mes-cartes'] = async (el, param) => {
   el.innerHTML = `<div class="page-head"><div><h1>Mes cartes</h1><div class="muted">Cochez les cartes que vous avez remises aux bénéficiaires.</div></div>
     <div class="btn-row">${btnScanner('mscan')}<button class="btn" id="exp">Exporter en Excel</button></div></div>
     ${nbArch ? `<div class="alert info small">${nf(nbArch)} carte(s) plus ancienne(s), déjà remise(s) aux bénéficiaires, ont été archivée(s). Elles figurent dans <a href="#/decharges">Décharges</a>.</div>` : ''}
-    <div class="tabs" id="tabs"></div><div id="hint"></div><div id="tbl"></div>`;
+    <div class="tabs" id="tabs"></div><div id="fd-zone"></div><div id="hint"></div><div id="tbl"></div>`;
   const cols = [
     { label: '', render: (r) => vignette(r, 'sm') },
     { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' },
-    { key: 'commune', label: 'Commune' }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert" title="Retirée par le bénéficiaire au Service Régional">Remise directe SR</span>' : '') + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
+    { key: 'commune', label: 'Commune' }, { label: 'Enregistré le', render: (r) => fmtDate(r.date_enregistrement) }, { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert" title="Retirée par le bénéficiaire au Service Régional">Remise directe SR</span>' : '') + (r.attribue_par ? (r.attribue_par.startsWith('Réclamation') ? ` <span class="badge bleu">${esc(r.attribue_par)}</span>` : ' <span class="badge jaune" title="Carte « Inconnu » que vous avez identifiée">Inconnu</span>') : '') },
     { label: 'Reçue le', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent) + anciennete(r)) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) },
   ];
   const seuil = (bord && bord.relance_jours) || 30;
@@ -700,24 +700,29 @@ VIEWS['mes-cartes'] = async (el, param) => {
     const j = Math.floor((Date.now() - new Date(r.date_remise_agent)) / 86400000);
     return j > seuil ? ` <span class="badge rouge" title="Carte dormante">depuis ${j} j</span>` : '';
   }
-  const filtre = () => cartes.filter((c) => !actif || c.statut === actif);
+  const fdMes = filtreDates('fd-mes', () => { renderTabs(); table.setRows(filtre()); table.clear(); }, 'date_enregistrement');
+  const filtre = () => cartes.filter((c) => (!actif || c.statut === actif) && fdMes.test(c));
   const renderTabs = () => {
-    $('#tabs').innerHTML = onglets.map(([k, l]) => `<button class="${k === actif ? 'active' : ''}" data-k="${k}">${esc(l)} (${nf(cartes.filter((c) => !k || c.statut === k).length)})</button>`).join('');
+    $('#tabs').innerHTML = onglets.map(([k, l]) => `<button class="${k === actif ? 'active' : ''}" data-k="${k}">${esc(l)} (${nf(cartes.filter((c) => (!k || c.statut === k) && fdMes.test(c)).length)})</button>`).join('');
     $('#hint').innerHTML = actif === 'PRODUITE' && cartes.some((c) => c.statut === 'PRODUITE')
       ? '<div class="alert info small">Ces cartes ne vous ont pas encore été remises par l\'agent de distribution : vous pourrez les remettre aux bénéficiaires dès que vous les aurez reçues.</div>' : '';
-    $$('#tabs button').forEach((b) => { b.onclick = () => { actif = b.dataset.k; renderTabs(); table.setRows(filtre()); table.clear(); }; });
+    $$('#tabs button').forEach((b) => { b.onclick = () => {
+      actif = b.dataset.k;
+      renderTabs(); table.setRows(filtre()); table.clear();
+    }; });
   };
   const table = dataTable($('#tbl'), {
     rows: [], columns: cols, selectable: true, placeholder: 'Rechercher par n° de carte, code d\'immatriculation, nom, commune…',
     searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'telephone', 'cni'], onRowClick: (r) => detailCarte(r.id),
     emptyText: 'Aucune carte dans cette catégorie.',
-    item: (r) => carteItem(r, r.date_remise_benef ? `Remise le ${fmtDate(r.date_remise_benef)}` : r.date_remise_agent && r.remise_directe !== 'OUI' ? `Reçue le ${fmtDate(r.date_remise_agent)}${anciennete(r)}` : ''),
+    item: (r) => carteItem(r, [r.date_enregistrement ? `Enregistré le ${fmtDate(r.date_enregistrement)}` : '', r.date_remise_benef ? `Remise le ${fmtDate(r.date_remise_benef)}` : r.date_remise_agent && r.remise_directe !== 'OUI' ? `Reçue le ${fmtDate(r.date_remise_agent)}${anciennete(r)}` : ''].filter(Boolean).join(' · ')),
     cochable: (r) => r.statut === 'REMISE_AGENT',
     raisonNonCochable: 'Seules les cartes reçues de la distribution peuvent être remises aux bénéficiaires',
     actions: [{ label: 'Remettre aux bénéficiaires', cls: 'primary', onClick: (rows) => remettreBenef(rows) }],
   });
+  $('#fd-zone').innerHTML = fdMes.html; fdMes.brancher();
   renderTabs(); table.setRows(filtre());
-  $('#exp').onclick = () => exporterXlsx('mes_cartes.xlsx', filtre().map(carteExportRow), 'Mes cartes');
+  $('#exp').onclick = () => exporterXlsx('mes_cartes.xlsx', table.filtered().map(carteExportRow), 'Mes cartes');
   $('#mscan').onclick = async () => {
     const r = await scannerCni();
     if (!r) return;
@@ -748,6 +753,39 @@ VIEWS['mes-cartes'] = async (el, param) => {
     });
   }
 };
+
+/* ---------- Filtre par période (listes de cartes) ---------- */
+const CHAMPS_DATE = [['date_enregistrement', 'Enregistrement du bénéficiaire'], ['date_remise_agent', 'Remise à l\'agent'], ['date_remise_benef', 'Remise au bénéficiaire'], ['date_production', 'Import de la production']];
+/** Champs « Date de … / Du / Au » ; onChange() est appelé à chaque modification. Renvoie { test(row), actif(), champ(v), html }. */
+function filtreDates(id, onChange, champDefaut = 'date_remise_agent') {
+  let champ = champDefaut, choisi = false;
+  const html = `<div class="filtre-dates" id="${id}">
+    <div class="field"><label>Date de</label><select data-fd="champ">${CHAMPS_DATE.map(([k, l]) => `<option value="${k}" ${k === champ ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+    <div class="field"><label>Du</label><input type="date" data-fd="du"></div>
+    <div class="field"><label>Au</label><input type="date" data-fd="au"></div>
+    <button type="button" class="btn sm" data-fd="effacer" hidden>Effacer</button></div>`;
+  const val = (k) => { const e = $(`#${id} [data-fd="${k}"]`); return e ? e.value : ''; };
+  const api2 = {
+    html,
+    brancher() {
+      const z = $('#' + id); if (!z) return;
+      z.addEventListener('change', (e) => { if (e.target.dataset.fd === 'champ') { champ = e.target.value; choisi = true; } api2.maj(); onChange(); });
+      $('[data-fd="effacer"]', z).onclick = () => { $('[data-fd="du"]', z).value = ''; $('[data-fd="au"]', z).value = ''; api2.maj(); onChange(); };
+    },
+    maj() { const b = $(`#${id} [data-fd="effacer"]`); if (b) b.hidden = !api2.actif(); },
+    actif: () => !!(val('du') || val('au')),
+    /** change le champ par défaut (ex. selon le statut affiché), sauf si l'utilisateur l'a choisi lui-même */
+    champ(v) { if (choisi) return; champ = v; const e = $(`#${id} [data-fd="champ"]`); if (e) e.value = v; },
+    test(r) {
+      const du = val('du'), au = val('au');
+      if (!du && !au) return true;
+      const d = String(r[champ] || '').slice(0, 10);
+      if (!d) return false;
+      return (!du || d >= du) && (!au || d <= au);
+    },
+  };
+  return api2;
+}
 
 /* ---------- Pièces jointes en PDF : la ou les premières pages sont converties en images ---------- */
 const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
@@ -962,6 +1000,8 @@ VIEWS.distribution = async (el, param) => {
   if (!el.isConnected) return; // page quittée pendant le chargement
   let source = param || (f.agents[0] ? 'agent:' + f.agents[0].id : 'tout');
   let statut = 'PRODUITE';
+  let lignes = [];
+  const fdDist = filtreDates('fd-dist', () => { if ($('#tbl')) { table.setRows(lignes.filter(fdDist.test)); table.clear(); } }, 'date_enregistrement');
   const opt = (v, l) => `<option value="${esc(v)}" ${v === source ? 'selected' : ''}>${esc(l)}</option>`;
   el.innerHTML = `<div class="page-head"><div><h1>Distribution des cartes</h1><div class="muted">Choisissez un agent, cochez tout ou une partie des cartes puis remettez-les. Un bénéficiaire se présente au Service Régional ? Choisissez « Toutes les cartes », recherchez-le puis faites une <b>remise directe</b>.</div></div>
     <button class="btn" id="exp">Exporter la liste</button></div>
@@ -975,7 +1015,9 @@ VIEWS.distribution = async (el, param) => {
       <div class="field"><label>Statut</label><select id="st">
         <option value="PRODUITE">À remettre à l'agent</option><option value="REMISE_AGENT">Remises à l'agent</option>
         <option value="REMISE_BENEFICIAIRE">Remises aux bénéficiaires</option><option value="">Tous</option></select></div></div>
+      ${fdDist.html}
       <div id="info"></div><div id="tbl"></div></div>`;
+  fdDist.brancher();
   const cols = [
     { label: '', render: (r) => vignette(r, 'sm') },
     { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' },
@@ -983,6 +1025,8 @@ VIEWS.distribution = async (el, param) => {
     { label: 'Agent', render: (r) => esc(r.agent_nom || '—') },
     { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert">Remise directe</span>' : '') },
     { label: 'Remise agent', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) },
+    { label: 'Remise bénéf.', optionnel: true, render: (r) => fmtDate(r.date_remise_benef) },
+    { label: 'Enregistré le', render: (r) => fmtDate(r.date_enregistrement) },
   ];
   const table = dataTable($('#tbl'), {
     item: (r) => carteItem(r, r.agent_nom ? `Agent : ${esc(r.agent_nom)}` : (r.inconnu === 'OUI' ? '' : `Feuille : ${esc(r.agent_feuille)}`)),
@@ -1006,7 +1050,8 @@ VIEWS.distribution = async (el, param) => {
       : source === 'inconnues' ? '<div class="alert info">Ces cartes attendent qu\'un agent les identifie depuis son espace « Cartes Inconnu ». Si le bénéficiaire se présente lui-même au Service Régional, faites une remise directe.</div>'
       : source === 'tout' ? '<div class="alert info">Tapez le nom, le n° de carte, le code d\'immatriculation ou le téléphone du bénéficiaire dans la recherche, cochez sa carte puis « Remise directe au bénéficiaire ».</div>' : '';
     const rows = await api('cartes.liste', p);
-    if ($('#tbl')) { table.setRows(rows); table.clear(); }
+    lignes = rows;
+    if ($('#tbl')) { table.setRows(rows.filter(fdDist.test)); table.clear(); }
   }
   $('#src').onchange = (e) => { source = e.target.value; table.setQuery(''); charger(); };
   // bénéficiaire au Service Régional : on scanne sa CNI pour retrouver sa carte parmi toutes les cartes
@@ -1147,6 +1192,8 @@ VIEWS.import = async (el) => {
     wb.SheetNames.forEach((n) => { const ws = wb.Sheets[n]; Object.keys(ws).forEach((k) => {
       const c = ws[k];
       if (k[0] !== '!' && c && c.t === 'n' && Number.isInteger(c.v) && Math.abs(c.v) >= 1e7) c.w = String(c.v);
+      // vraies dates Excel (ex. « Date Enregistrement ») : au format AAAA-MM-JJ, sans ambiguïté jour/mois
+      else if (k[0] !== '!' && c && c.t === 'n' && c.z && XLSX.SSF.is_date(c.z)) { const d = XLSX.SSF.parse_date_code(c.v); if (d) c.w = `${d.y}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`; }
     }); });
     feuilles = wb.SheetNames.map((nom) => {
       const lignes = XLSX.utils.sheet_to_json(wb.Sheets[nom], { defval: '', raw: false, range: hdr - 1, dateNF: 'dd/mm/yyyy' })
