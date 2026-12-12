@@ -496,3 +496,13 @@ select.verrou:disabled { -webkit-text-fill-color: var(--gris-700); }
 .ptile-vide small { font-size: 11px; opacity: .75; }
 .ocr-diag { margin-left: 26px; color: var(--gris-500); }
 .ocr-diag pre { white-space: pre-wrap; font-size: 11px; max-height: 260px; overflow: auto; background: #fff; border-radius: 8px; padding: 8px; color: #333; }
+
+/* ===== v14 : filtre par période ===== */
+.filtre-dates { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin: 4px 0 10px; }
+.filtre-dates .field { margin: 0; min-width: 150px; }
+.filtre-dates .btn { margin-bottom: 2px; }
+@media (max-width: 700px) {
+  .filtre-dates { display: grid; grid-template-columns: 1fr 1fr; }
+  .filtre-dates .field:first-child { grid-column: 1 / -1; }
+  .filtre-dates .btn { grid-column: 1 / -1; }
+}
