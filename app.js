@@ -48,10 +48,10 @@ async function api(action, payload = {}) {
       redirect: 'follow',
     });
   } catch (e) {
-    throw new Error('Connexion impossible au serveur. Vérifiez votre connexion internet.');
+    const err = new Error('Connexion impossible au serveur. Vérifiez votre connexion internet.'); err.reseau = true; throw err;
   }
   let j;
-  try { j = await res.json(); } catch (e) { throw new Error('Réponse invalide du serveur (vérifiez le déploiement Apps Script).'); }
+  try { j = await res.json(); } catch (e) { const err = new Error('Réponse invalide du serveur (connexion instable ou déploiement Apps Script à vérifier).'); err.reseau = true; throw err; }
   if (!j.ok) {
     if (j.code === 'AUTH' && action !== 'auth.login') { logout(); }
     throw new Error(j.error || 'Erreur inconnue');
@@ -100,7 +100,7 @@ const loading = (txt = 'Chargement…') => `<div class="loading"><span class="sp
 
 /* ===================== Libellés ===================== */
 const LIB = {
-  role: { ADMIN: 'Administrateur', DISTRIBUTION: 'Agent de distribution', AGENT: 'Agent', TSI: 'TSI' },
+  role: { ADMIN: 'Administrateur', SUPERVISEUR: 'Superviseur (lecture seule)', DISTRIBUTION: 'Agent de distribution', AGENT: 'Agent', TSI: 'TSI' },
   typeAgent: { PROMOTION: 'Agent de promotion', BUREAU: 'Agent de bureau' },
   carte: { PRODUITE: ['Produite', 'orange'], REMISE_AGENT: ['Reçue par l\'agent', 'bleu'], REMISE_BENEFICIAIRE: ['Remise au bénéficiaire', 'vert'] },
   rec: { NON_AFFECTEE: ['Non affectée', 'rouge'], EN_ATTENTE: ['En attente', 'orange'], EN_COURS: ['En cours', 'bleu'], TRAITEE: ['Traitée', 'vert'] },
@@ -174,6 +174,8 @@ function dataTable(el, opts) {
     setRows(rows) { st.rows = rows; const ids = new Set(rows.map((r) => r.id)); st.sel.forEach((id) => { if (!ids.has(id)) st.sel.delete(id); }); render(); },
     clear() { st.sel.clear(); render(); },
     setQuery(q) { st.q = q; $('input[type=search]', el).value = q; render(); },
+    /** coche toutes les lignes affichées (cochables) */
+    selectAll() { filtered().filter(cochable).forEach((r) => st.sel.add(r.id)); render(); },
     filtered,
   };
 }
@@ -187,10 +189,10 @@ function exporterXlsx(nomFichier, lignes, feuille = 'Données') {
 
 const carteExportRow = (c) => ({
   'N° carte': c.numero_carte, 'Code immatriculation': c.code_immatriculation, 'Code famille': c.code_famille, 'Bénéficiaire': c.nom_complet, 'Sexe': c.sexe, 'Date de naissance': c.date_naissance,
-  'Qualité': c.qualite, 'Commune': c.commune, 'Téléphone': c.telephone, 'Date d\'enregistrement': fmtDate(c.date_enregistrement), 'Feuille d\'origine': c.agent_feuille,
+  'Qualité': c.qualite, 'Commune': c.commune, 'Téléphone': c.telephone, 'Date d\'enregistrement': fmtDate(c.date_enregistrement), 'Adresse': c.adresse, 'Enrôlé par': c.saisi_par, 'Feuille d\'origine': c.agent_feuille,
   'Agent': c.agent_nom, 'Auto-attribuée par': c.attribue_par, 'Statut': (LIB.carte[c.statut] || [c.statut])[0],
   'Date production': fmtDate(c.date_production), 'Date remise agent': fmtDate(c.date_remise_agent),
-  'Date remise bénéficiaire': fmtDate(c.date_remise_benef), 'Observation': c.observation,
+  'Date remise bénéficiaire': fmtDate(c.date_remise_benef), 'Retirée par': c.retire_par, 'Observation': c.observation,
 });
 
 /* ---------- Cartes : photos, vignettes et fiche bénéficiaire ---------- */
@@ -285,6 +287,7 @@ async function detailCarte(id) {
       etapes.push(etape(!!c.date_remise_agent, `Remise à l'agent${c.agent_nom ? ' ' + esc(c.agent_nom) : ''}`, fmtDate(c.date_remise_agent, 1), c.remis_agent_par ? 'par ' + esc(c.remis_agent_par) : ''));
       etapes.push(etape(!!c.date_remise_benef, 'Remise au bénéficiaire', fmtDate(c.date_remise_benef), c.remis_benef_par ? 'par ' + esc(c.remis_benef_par) : '', c.observation ? `<div class="small">${esc(c.observation)}</div>` : ''));
     }
+    if (c.retire_par) etapes.push(etape(true, 'Retirée par un responsable de groupe', esc(c.retire_par), ''));
     if (c.archivee === 'OUI') etapes.push(etape(true, 'Carte archivée', fmtDate(c.date_archivage, 1), c.archive_par ? 'par ' + esc(c.archive_par) : ''));
     const autres = Object.entries(d).filter(([, v]) => String(v).trim());
     $('.modal-body', m.el).innerHTML = `<div class="fiche">
@@ -464,6 +467,8 @@ const ICONS = {
   find: '<circle cx="10" cy="7" r="4"/><path d="M3 21v-1a7 7 0 0 1 9.5-6.5"/><circle cx="17" cy="17" r="3"/><path d="m21 21-1.8-1.8"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   check: '<path d="m5 12 5 5L20 7"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  userplus: '<circle cx="9" cy="7" r="4"/><path d="M2 21v-1a7 7 0 0 1 12-4.9"/><path d="M19 14v6M16 17h6"/>',
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
   camera: '<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>',
   scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 12h10"/>',
@@ -487,23 +492,30 @@ const ic = (name, size = 22) => `<svg class="ic" viewBox="0 0 24 24" width="${si
 
 /* [route, libellé, icône, libellé court (barre du bas sur téléphone)] */
 const MENUS = {
-  AGENT: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'],
+  AGENT: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['enrolement', 'Nouvel enrôlement', 'userplus', 'Enrôler'], ['mes-enrolements', 'Mes enrôlements', 'list', 'Enrôlements'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'],
     ['nouvelle-reclamation', 'Nouvelle réclamation', 'edit', 'Réclamer'], ['mes-reclamations', 'Mes réclamations', 'inbox', 'Suivi'],
     ['decharges', 'Décharges', 'file', 'Décharges']],
-  DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['decharges', 'Décharges', 'file', 'Décharges']],
+  DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['enrolements', 'Suivi des enrôlements', 'userplus', 'Enrôlements'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['decharges', 'Décharges', 'file', 'Décharges']],
   TSI: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['a-traiter', 'Réclamations à traiter', 'clipboard', 'À traiter'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'],
     ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['decharges', 'Décharges', 'file', 'Décharges']],
-  ADMIN: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['import', 'Importer une production', 'upload', 'Import'],
+  ADMIN: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['enrolements', 'Suivi des enrôlements', 'userplus', 'Enrôlements'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['import', 'Importer une production', 'upload', 'Import'],
     ['lots', 'Historique des imports', 'list', 'Imports'], ['reclamations', 'Réclamations', 'clipboard', 'Réclam.'], ['export', 'Export des réclamations', 'download', 'Export'],
     ['decharges', 'Décharges', 'file', 'Décharges'], ['archives', 'Archivage', 'archive', 'Archivage'],
     ['utilisateurs', 'Utilisateurs', 'users', 'Utilisateurs'], ['maintenance', 'Sauvegardes et relances', 'shield', 'Sauvegardes'], ['historique', 'Journal d\'activité', 'clock', 'Journal']],
+  // chef de service : tout voir, rien modifier
+  SUPERVISEUR: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Cartes et distribution', 'box', 'Cartes'], ['enrolements', 'Suivi des enrôlements', 'userplus', 'Enrôlements'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'],
+    ['reclamations', 'Réclamations', 'clipboard', 'Réclam.'], ['export', 'Export des réclamations', 'download', 'Export'], ['decharges', 'Décharges', 'file', 'Décharges'],
+    ['lots', 'Historique des imports', 'list', 'Imports'], ['historique', 'Journal d\'activité', 'clock', 'Journal']],
 };
+/** Superviseur : consultation uniquement (les boutons d'action sont masqués ; le serveur refuse de toute façon). */
+const lectureSeule = () => S.user && S.user.role === 'SUPERVISEUR';
 /* Raccourcis de la barre du bas (téléphone) ; le reste est dans « Menu ». */
 const BARRE_MOBILE = {
-  AGENT: ['dashboard', 'mes-cartes', 'nouvelle-reclamation', 'mes-reclamations'],
+  AGENT: ['dashboard', 'enrolement', 'mes-cartes', 'nouvelle-reclamation'],
   DISTRIBUTION: ['dashboard', 'distribution', 'recherche', 'decharges'],
   TSI: ['dashboard', 'a-traiter', 'mes-cartes', 'inconnues'],
   ADMIN: ['dashboard', 'distribution', 'reclamations', 'utilisateurs'],
+  SUPERVISEUR: ['dashboard', 'distribution', 'reclamations', 'decharges'],
 };
 
 function renderShell() {
@@ -621,7 +633,8 @@ VIEWS.dashboard = async (el) => {
         <button class="btn primary sm" id="install-go">Installer</button><button class="btn ghost sm" id="install-x" aria-label="Fermer">${ic('close', 18)}</button></div>` : '';
   html += `<div class="page-head"><div><h1>Bonjour ${esc(u.nom_complet)}</h1><div class="muted">Situation au ${fmtDate(new Date().toISOString(), 1)}</div></div></div>`;
   if (d.role === 'AGENT') {
-    html += `<a class="btn primary big-action" href="#/nouvelle-reclamation">${ic('edit', 22)}<span>Nouvelle réclamation</span></a>
+    html += `<div class="btn-row big-actions"><a class="btn primary big-action" href="#/enrolement">${ic('userplus', 22)}<span>Nouvel enrôlement</span></a><a class="btn big-action" href="#/nouvelle-reclamation">${ic('edit', 22)}<span>Nouvelle réclamation</span></a></div>
+      ${d.enrolements && d.enrolements.enroles ? `<h2>Mes enrôlements</h2><div class="stats">${stat(d.enrolements.enroles, 'Personnes enrôlées', '', '#/mes-enrolements')}${stat(d.enrolements.produits, 'Cartes produites', 'vert', '#/mes-enrolements')}${stat(d.enrolements.reste, 'Reste à produire', 'jaune', '#/mes-enrolements')}</div>` : ''}
       ${d.cartes_dormantes ? `<div class="alert warn">${ic('clock', 18)} <b>${nf(d.cartes_dormantes)}</b> carte(s) reçue(s) depuis plus de ${d.relance_jours} jours ne sont pas encore remises. <a href="#/mes-cartes/REMISE_AGENT">Les voir</a></div>` : ''}
       <h2>Mes cartes</h2><div class="stats">
       ${stat(d.cartes.total, 'Cartes produites pour moi', '', '#/mes-cartes/TOUTES')}
@@ -652,7 +665,7 @@ VIEWS.dashboard = async (el) => {
       ${stat(d.reclamations.non_retrouves, 'Non retrouvées', 'rouge')}</div>`;
   } else {
     if (!d.cartes.total) {
-      html += d.role === 'ADMIN'
+      html += (d.role === 'ADMIN' || d.role === 'SUPERVISEUR')
         ? `<div class="alert info">Aucune carte pour le moment. Commencez par <a href="#/import"><b>importer un fichier de production</b></a>.</div>`
         : '<div class="alert info">Aucune carte pour le moment. Les fichiers de production sont importés par l\'administrateur : les cartes apparaîtront ici ensuite.</div>';
     }
@@ -665,6 +678,10 @@ VIEWS.dashboard = async (el) => {
       ${stat(d.inconnues_libres, '« Inconnu » non identifiées', 'jaune')}
       ${stat(d.inconnues_attribuees_a_remettre, '« Inconnu » identifiées, à remettre', 'bleu', '#/distribution')}
       ${d.non_rattachees ? stat(d.non_rattachees, 'Feuilles sans agent correspondant', 'rouge', '#/distribution') : ''}</div>`;
+    if (d.enrolements && d.enrolements.enroles) {
+      html += `<h2>Enrôlements</h2><div class="stats">${stat(d.enrolements.enroles, 'Personnes enrôlées', '', '#/enrolements')}${stat(d.enrolements.produits, 'Cartes produites', 'vert', '#/enrolements')}
+        ${stat(d.enrolements.reste, 'Reste à produire', 'jaune', '#/enrolements')}</div>`;
+    }
     if (d.reclamations) {
       html += `<h2>Réclamations</h2><div class="stats">
         ${stat(d.reclamations.total, 'Total', '', '#/reclamations')}
@@ -675,7 +692,7 @@ VIEWS.dashboard = async (el) => {
         ${stat(d.reclamations.non_retrouves, 'Personnes non retrouvées', 'rouge', '#/export')}</div>`;
     }
     if (d.par_agent.length) html += `<div class="card"><div class="page-head" style="margin-bottom:8px"><h2 style="margin:0">Situation par agent</h2>
-      <div class="btn-row">${d.dormantes ? '<button class="btn sm" id="relancer">Relancer les agents maintenant</button>' : ''}<button class="btn sm" id="exp-agents">Exporter en Excel</button></div></div><div id="tab-agents"></div></div>`;
+      <div class="btn-row">${d.dormantes && !lectureSeule() ? '<button class="btn sm" id="relancer">Relancer les agents maintenant</button>' : ''}<button class="btn sm" id="exp-agents">Exporter en Excel</button></div></div><div id="tab-agents"></div></div>`;
     if (d.par_tsi) html += `<div class="card"><h2>Charge des TSI</h2><div id="tab-tsi"></div></div>`;
   }
   el.innerHTML = html;
@@ -724,11 +741,11 @@ VIEWS['mes-cartes'] = async (el, param) => {
   if (!el.isConnected) return; // page quittée pendant le chargement
   const nbArch = bord && bord.cartes ? bord.cartes.archivees || 0 : 0;
   const onglets = [
-    ['REMISE_AGENT', 'Reçues – à remettre'], ['PRODUITE', 'Produites – pas encore reçues'], ['REMISE_BENEFICIAIRE', 'Remises aux bénéficiaires'], ['', 'Toutes'],
+    ['PRODUITE', 'Produites – pas encore reçues'], ['REMISE_AGENT', 'Reçues – à remettre'], ['REMISE_BENEFICIAIRE', 'Remises aux bénéficiaires'], ['', 'Toutes'],
   ];
   let actif = param === 'TOUTES' ? '' : (['PRODUITE', 'REMISE_AGENT', 'REMISE_BENEFICIAIRE'].includes(param) ? param : 'REMISE_AGENT');
   el.innerHTML = `<div class="page-head"><div><h1>Mes cartes</h1><div class="muted">Cochez les cartes que vous avez remises aux bénéficiaires.</div></div>
-    <div class="btn-row">${btnScanner('mscan')}<button class="btn" id="exp">Exporter en Excel</button></div></div>
+    <div class="btn-row">${btnScanner('mscan')}<button class="btn" id="mgrp">${ic('users', 18)}<span>Groupes</span></button><button class="btn" id="exp">Exporter en Excel</button></div></div>
     ${nbArch ? `<div class="alert info small">${nf(nbArch)} carte(s) plus ancienne(s), déjà remise(s) aux bénéficiaires, ont été archivée(s). Elles figurent dans <a href="#/decharges">Décharges</a>.</div>` : ''}
     <div class="tabs" id="tabs"></div><div id="fd-zone"></div><div id="hint"></div><div id="tbl"></div>`;
   const cols = [
@@ -756,7 +773,7 @@ VIEWS['mes-cartes'] = async (el, param) => {
   };
   const table = dataTable($('#tbl'), {
     rows: [], columns: cols, selectable: true, placeholder: 'Rechercher par n° de carte, code d\'immatriculation, nom, commune…',
-    searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'telephone', 'cni'], onRowClick: (r) => detailCarte(r.id),
+    searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'telephone', 'cni', 'adresse', 'saisi_par'], onRowClick: (r) => detailCarte(r.id),
     emptyText: 'Aucune carte dans cette catégorie.',
     item: (r) => carteItem(r, [r.date_enregistrement ? `Enregistré le ${fmtDate(r.date_enregistrement)}` : '', r.date_remise_benef ? `Remise le ${fmtDate(r.date_remise_benef)}` : r.date_remise_agent && r.remise_directe !== 'OUI' ? `Reçue le ${fmtDate(r.date_remise_agent)}${anciennete(r)}` : ''].filter(Boolean).join(' · ')),
     cochable: (r) => r.statut === 'REMISE_AGENT',
@@ -766,6 +783,12 @@ VIEWS['mes-cartes'] = async (el, param) => {
   $('#fd-zone').innerHTML = fdMes.html; fdMes.brancher();
   renderTabs(); table.setRows(filtre());
   $('#exp').onclick = () => exporterXlsx('mes_cartes.xlsx', table.filtered().map(carteExportRow), 'Mes cartes');
+  $('#mgrp').onclick = async () => {
+    const g = await choisirGroupe(cartes.filter((c) => !actif || c.statut === actif), 'Les cartes du groupe sont affichées et cochées : faites la remise en indiquant le responsable.');
+    if (!g) return;
+    table.setQuery(''); fdMes.appliquer(g); table.selectAll();
+    toast(`${table.filtered().length} carte(s) du groupe affichée(s).`, 'ok');
+  };
   $('#mscan').onclick = async () => {
     const r = await scannerCni();
     if (!r) return;
@@ -784,13 +807,14 @@ VIEWS['mes-cartes'] = async (el, param) => {
       body: `${ok.length < rows.length ? `<div class="alert warn">${rows.length - ok.length} carte(s) ignorée(s) : pas encore reçues ou déjà remises.</div>` : ''}
         <p class="muted small" style="margin-top:0">Vérifiez l'identité du bénéficiaire (photo, nom, code) avant de confirmer.</p>
         ${listeCartes(ok)}
+        ${blocResponsable(!!(fdMes.groupe && ok.length > 1))}
         <div class="field" style="margin-top:14px"><label>Date de remise</label><input type="date" id="dr" value="${today()}" max="${today()}"></div>
         <div class="field"><label>Observation (facultatif)</label><textarea id="ob"></textarea></div>`,
       foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="ok">Confirmer la remise</button>',
     });
-    observerPhotos(m.el);
+    observerPhotos(m.el); brancherResponsable(m.el);
     $('#ok', m.el).onclick = (e) => run(e.target, async () => {
-      const r = await api('cartes.remettreBeneficiaire', { ids: ok.map((x) => x.id), date: $('#dr', m.el).value, observation: $('#ob', m.el).value });
+      const r = await api('cartes.remettreBeneficiaire', { ids: ok.map((x) => x.id), date: $('#dr', m.el).value, observation: $('#ob', m.el).value, retire_par: lireResponsable(m.el) });
       m.close(); toast(`${r.remises} carte(s) enregistrée(s) comme remises.`, 'ok');
       cartes = await api('cartes.liste'); renderTabs(); table.setRows(filtre()); table.clear();
     });
@@ -806,21 +830,41 @@ function filtreDates(id, onChange, champDefaut = 'date_remise_agent') {
     <div class="field"><label>Date de</label><select data-fd="champ">${CHAMPS_DATE.map(([k, l]) => `<option value="${k}" ${k === champ ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
     <div class="field"><label>Du</label><input type="date" data-fd="du"></div>
     <div class="field"><label>Au</label><input type="date" data-fd="au"></div>
-    <button type="button" class="btn sm" data-fd="effacer" hidden>Effacer</button></div>`;
+    <div class="field fd-adr"><label>Adresse (fautes tolérées)</label><input type="search" data-fd="adresse" placeholder="ex. TEFESS"></div>
+    <button type="button" class="btn sm" data-fd="effacer" hidden>Effacer</button>
+    <div class="fd-groupe" data-fd="groupe" hidden></div></div>`;
   const val = (k) => { const e = $(`#${id} [data-fd="${k}"]`); return e ? e.value : ''; };
   const api2 = {
     html,
     brancher() {
       const z = $('#' + id); if (!z) return;
       z.addEventListener('change', (e) => { if (e.target.dataset.fd === 'champ') { champ = e.target.value; choisi = true; } api2.maj(); onChange(); });
-      $('[data-fd="effacer"]', z).onclick = () => { $('[data-fd="du"]', z).value = ''; $('[data-fd="au"]', z).value = ''; api2.maj(); onChange(); };
+      let t; $('[data-fd="adresse"]', z).addEventListener('input', () => { clearTimeout(t); t = setTimeout(() => { api2.maj(); onChange(); }, 250); });
+      $('[data-fd="effacer"]', z).onclick = () => { ['du', 'au', 'adresse'].forEach((k) => { $(`[data-fd="${k}"]`, z).value = ''; }); api2.groupe = null; api2.maj(); onChange(); };
+      z.addEventListener('click', (e) => { if (e.target.closest('[data-fd-sortir]')) { api2.groupe = null; api2.maj(); onChange(); } });
     },
-    maj() { const b = $(`#${id} [data-fd="effacer"]`); if (b) b.hidden = !api2.actif(); },
-    actif: () => !!(val('du') || val('au')),
+    maj() {
+      const b = $(`#${id} [data-fd="effacer"]`); if (b) b.hidden = !api2.actif();
+      const gz = $(`#${id} [data-fd="groupe"]`);
+      if (gz) {
+        const g = api2.groupe;
+        gz.hidden = !g;
+        gz.innerHTML = g ? `${ic('users', 16)}<span>Groupe : <b>${esc(g.adresse || 'toutes adresses')}</b> · ${g.date ? fmtDate(g.date) : ''}${g.saisi_par ? ' · ' + esc(g.saisi_par) : ''} · ${g.ids.size} carte(s)</span><button type="button" class="btn sm" data-fd-sortir>Quitter le groupe</button>` : '';
+      }
+    },
+    actif: () => !!(val('du') || val('au') || val('adresse') || api2.groupe),
+    /** applique un groupe d'enrôlement : même jour d'enregistrement + même adresse */
+    appliquer(g) {
+      const z = $('#' + id); if (!z) return;
+      ['du', 'au', 'adresse'].forEach((k) => { $(`[data-fd="${k}"]`, z).value = ''; });
+      api2.groupe = { ...g, ids: new Set(g.cartes.map((c) => c.id)) }; api2.maj(); onChange();
+    },
     /** change le champ par défaut (ex. selon le statut affiché), sauf si l'utilisateur l'a choisi lui-même */
     champ(v) { if (choisi) return; champ = v; const e = $(`#${id} [data-fd="champ"]`); if (e) e.value = v; },
     test(r) {
-      const du = val('du'), au = val('au');
+      const du = val('du'), au = val('au'), adr = norm(val('adresse'));
+      if (api2.groupe && !api2.groupe.ids.has(r.id)) return false;
+      if (adr && !adresseProche(r.adresse, adr)) return false;
       if (!du && !au) return true;
       const d = String(r[champ] || '').slice(0, 10);
       if (!d) return false;
@@ -828,6 +872,151 @@ function filtreDates(id, onChange, champDefaut = 'date_remise_agent') {
     },
   };
   return api2;
+}
+
+/* ---------- Adresses : comparaison tolérante aux fautes de saisie ---------- */
+// mots sans valeur pour distinguer une adresse (« Quartier », « Qrt », « Cité »…) et abréviations courantes
+const MOTS_ADRESSE_VIDES = new Set(['quartier', 'quarier', 'qartier', 'quatier', 'qrt', 'qt', 'qtr', 'qtier', 'qter', 'village', 'vlg', 'vge', 'cite', 'rue', 'avenue', 'av', 'lot', 'lots', 'parcelle',
+  'n', 'no', 'num', 'numero', 'de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'a', 'au', 'aux', 'chez', 'pres', 'sis', 'commune', 'departement', 'region', 'zone', 'secteur', 'et']);
+// noms de régions, départements et communes : trop généraux pour distinguer deux quartiers
+// (« Thiès Keur Dago » et « Thiès Randoulène » ne sont pas la même adresse)
+let LIEUX_GENERAUX = null;
+function lieuxGeneraux() {
+  if (LIEUX_GENERAUX) return LIEUX_GENERAUX;
+  LIEUX_GENERAUX = new Set();
+  const ajouter = (t) => norm(t).split(' ').forEach((m) => { if (m.length >= 3) LIEUX_GENERAUX.add(m.replace(/(.)\1+/g, '$1')); });
+  try {
+    Object.keys(REF.departements_par_region || {}).forEach(ajouter);
+    Object.values(REF.departements_par_region || {}).flat().forEach(ajouter);
+    Object.values(REF.communes_par_departement || {}).flat().forEach(ajouter);
+  } catch (e) { /* référentiel absent */ }
+  return LIEUX_GENERAUX;
+}
+function cleAdresse(a) {
+  const mots = norm(a).replace(/(\D)(\d)/g, '$1 $2').split(' ').filter((m) => m && !MOTS_ADRESSE_VIDES.has(m))
+    .map((m) => m.replace(/(.)\1+/g, '$1')); // lettres doublées : « tefess » = « tefes »
+  // on retire les noms de lieux généraux s'il reste des mots plus précis (« Quartier Tefess Mbour » → « tefes »)
+  const precis = mots.filter((m) => !lieuxGeneraux().has(m));
+  return (precis.length ? precis : mots).join(' ');
+}
+function distanceEdition(a, b) {
+  if (a === b) return 0;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+  return d[a.length][b.length];
+}
+const motsProches = (x, y) => x === y || (Math.min(x.length, y.length) >= 4 && (x.startsWith(y) || y.startsWith(x))) || distanceEdition(x, y) <= (Math.max(x.length, y.length) >= 7 ? 2 : Math.max(x.length, y.length) >= 4 ? 1 : 0);
+/** Deux adresses désignent-elles le même lieu ? (fautes de frappe, accents, « Quartier », ordre des mots, mots en plus) */
+function adressesSimilaires(a, b) {
+  const ka = cleAdresse(a), kb = cleAdresse(b);
+  if (!ka || !kb) return false;
+  if (ka === kb) return true;
+  const ta = ka.split(' '), tb = kb.split(' ');
+  // numéros différents (« Mbour 1 » / « Mbour 2 », « Lot 12 » / « Lot 21 ») : lieux différents
+  const na = ta.filter((m) => /^\d+$/.test(m)).join(' '), nb = tb.filter((m) => /^\d+$/.test(m)).join(' ');
+  if (na && nb && na !== nb) return false;
+  const [petit, grand] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  // tous les mots de l'adresse la plus courte se retrouvent (à une faute près) dans l'autre
+  if (petit.every((m) => grand.some((x) => motsProches(m, x)))) return true;
+  const ca = ka.replace(/ /g, ''), cb = kb.replace(/ /g, '');
+  return Math.max(ca.length, cb.length) >= 5 && distanceEdition(ca, cb) / Math.max(ca.length, cb.length) <= 0.2;
+}
+/** Filtre « adresse » : chaque mot cherché doit se retrouver dans l'adresse, à une faute près. */
+function adresseProche(adresse, q) {
+  const kq = cleAdresse(q), ka = cleAdresse(adresse);
+  if (!kq) return true;
+  if (!ka) return false;
+  if (ka.includes(kq) || norm(adresse).includes(norm(q))) return true;
+  const ta = ka.split(' ');
+  return kq.split(' ').every((m) => ta.some((x) => motsProches(m, x) || (m.length >= 4 && x.includes(m))));
+}
+
+/* ---------- Enrôlements de groupe ---------- */
+/**
+ * Regroupe les cartes enregistrées le même jour, à la même adresse, par le même agent d'enrôlement
+ * (au moins 2 cartes). Ouvre la liste ; résout avec le groupe choisi ou null.
+ */
+function choisirGroupe(rows, aide) {
+  return new Promise((resolve) => {
+    // 1. même jour d'enregistrement + même agent d'enrôlement
+    const parJour = {};
+    rows.forEach((r) => {
+      const k = `${r.date_enregistrement || ''}|${norm(r.saisi_par)}`;
+      (parJour[k] = parJour[k] || { date: r.date_enregistrement || '', saisi_par: r.saisi_par, cartes: [] }).cartes.push(r);
+    });
+    // 2. à l'intérieur, adresses rapprochées malgré les fautes de saisie
+    const parAdresse = [];
+    Object.values(parJour).forEach((j) => {
+      const amas = [];
+      const freq = {};
+      j.cartes.forEach((c) => { const a = String(c.adresse || '').trim(); if (a) freq[a] = (freq[a] || 0) + 1; });
+      Object.keys(freq).sort((x, y) => freq[y] - freq[x]).forEach((a) => {
+        const g = amas.find((x) => x.variantes.some((v) => adressesSimilaires(v, a)));
+        if (g) g.variantes.push(a); else amas.push({ adresse: a, variantes: [a] });
+      });
+      amas.forEach((g) => {
+        const set = new Set(g.variantes);
+        const cartes = j.cartes.filter((c) => set.has(String(c.adresse || '').trim()));
+        if (cartes.length >= 2) parAdresse.push({ date: j.date, saisi_par: j.saisi_par, adresse: g.adresse, variantes: g.variantes.slice(1), cartes });
+      });
+    });
+    const parJourListe = Object.values(parJour).filter((j) => j.cartes.length >= 2).map((j) => ({ ...j, adresse: '', variantes: [] }));
+    const tri = (l) => l.sort((x, y) => y.cartes.length - x.cartes.length || String(y.date).localeCompare(x.date));
+    tri(parAdresse); tri(parJourListe);
+    let mode = 'adresse', fini = false;
+    const carte = (g, i) => {
+      const adrs = [...new Set(g.cartes.map((c) => String(c.adresse || '').trim()).filter(Boolean))];
+      return `<button type="button" class="gr" data-i="${i}">
+        <span class="gr-n">${g.cartes.length}</span>
+        <span class="gr-t"><b>${g.adresse ? esc(g.adresse) : `${adrs.length} adresse(s) : ${esc(adrs.slice(0, 3).join(' · '))}${adrs.length > 3 ? '…' : ''}`}</b>
+        <span class="muted small">Enregistrées le ${g.date ? fmtDate(g.date) : 'date inconnue'}${g.saisi_par ? ` · enrôlées par ${esc(g.saisi_par)}` : ''}</span>
+        ${g.variantes.length ? `<span class="small gr-var">Variantes de saisie regroupées : ${g.variantes.slice(0, 4).map((v) => `« ${esc(v)} »`).join(', ')}${g.variantes.length > 4 ? '…' : ''}</span>` : ''}
+        <span class="small">${g.cartes.slice(0, 4).map((c) => esc(c.nom_complet)).join(', ')}${g.cartes.length > 4 ? '…' : ''}</span></span></button>`;
+    };
+    const m = modal({
+      title: 'Enrôlements de groupe', wide: true,
+      body: `<p class="muted small" style="margin-top:0">${esc(aide || '')}</p>
+        <div class="seg" role="tablist"><button type="button" class="on" data-mode="adresse">Même jour, même agent, adresse proche</button><button type="button" data-mode="jour">Même jour et même agent (toutes adresses)</button></div>
+        <p class="muted small" id="gr-aide"></p>
+        <div class="field"><input type="search" id="gr-q" placeholder="Filtrer par adresse, date, agent ou nom…"></div>
+        <div class="gr-liste" id="gr-liste"></div>`,
+      foot: '<button class="btn" data-close>Fermer</button>',
+    });
+    const liste = () => (mode === 'adresse' ? parAdresse : parJourListe);
+    const dessiner = () => {
+      $('#gr-aide', m.el).innerHTML = mode === 'adresse'
+        ? 'Les adresses mal saisies sont rapprochées automatiquement (« Qartier Tefes », « TEFESS », « Quartier Tefess Mbour »…). Si une partie du groupe manque, essayez l\'onglet « toutes adresses ».'
+        : 'Toutes les cartes enregistrées le même jour par le même agent d\'enrôlement, quelle que soit l\'adresse saisie : décochez ensuite celles qui ne sont pas du groupe.';
+      const l = liste();
+      $('#gr-liste', m.el).innerHTML = l.length ? l.map(carte).join('') : '<div class="alert info">Aucun groupe d\'au moins 2 cartes.</div>';
+      const q = norm($('#gr-q', m.el).value);
+      if (q) $$('.gr', m.el).forEach((b) => { b.hidden = !norm(b.textContent).includes(q) && !adresseProche(b.textContent, q); });
+    };
+    $$('.seg button', m.el).forEach((b) => { b.onclick = () => { mode = b.dataset.mode; $$('.seg button', m.el).forEach((x) => x.classList.toggle('on', x === b)); dessiner(); }; });
+    $('#gr-q', m.el).oninput = dessiner;
+    $('#gr-liste', m.el).addEventListener('click', (e) => { const b = e.target.closest('.gr'); if (!b) return; fini = true; m.close(); resolve(liste()[b.dataset.i]); });
+    const obs = new MutationObserver(() => { if (!m.el.isConnected) { obs.disconnect(); if (!fini) { fini = true; resolve(null); } } });
+    obs.observe($('#modal-root'), { childList: true });
+    dessiner();
+  });
+}
+/** Bloc « retrait par un responsable de groupe » des fenêtres de remise. */
+const blocResponsable = (coche) => `<div class="resp-bloc"><label class="resp-l"><input type="checkbox" id="rp-on" ${coche ? 'checked' : ''}> Cartes retirées par un <b>responsable de groupe</b> (enrôlement de groupe)</label>
+  <div class="grid g3" id="rp-champs" ${coche ? '' : 'hidden'}>
+    <div class="field"><label>Nom complet du responsable <span class="req">*</span></label><input type="text" id="rp-nom" autocomplete="off"></div>
+    <div class="field"><label>Téléphone</label><input type="tel" id="rp-tel" inputmode="numeric" maxlength="9" placeholder="771234567"></div>
+    <div class="field"><label>N° de pièce (CNI…)</label><input type="text" id="rp-piece" autocomplete="off"></div></div>
+  <p class="muted small" id="rp-aide" ${coche ? '' : 'hidden'}>Le responsable signera la décharge à la place des bénéficiaires.</p></div>`;
+function brancherResponsable(el) {
+  const on = $('#rp-on', el);
+  on.onchange = () => { $('#rp-champs', el).hidden = !on.checked; $('#rp-aide', el).hidden = !on.checked; if (on.checked) $('#rp-nom', el).focus(); };
+}
+function lireResponsable(el) {
+  if (!$('#rp-on', el).checked) return null;
+  const nom = $('#rp-nom', el).value.trim();
+  if (!nom) throw new Error('Indiquez le nom du responsable qui retire les cartes.');
+  return { nom, telephone: $('#rp-tel', el).value.trim(), piece: $('#rp-piece', el).value.trim() };
 }
 
 /* ---------- Pièces jointes en PDF : la ou les premières pages sont converties en images ---------- */
@@ -1021,7 +1210,7 @@ VIEWS.inconnues = async (el) => {
   if (!el.isConnected) return; // page quittée pendant le chargement
   const t = dataTable($('#tbl'), {
     rows, selectable: true, placeholder: 'Rechercher un nom, un code d\'immatriculation, un n° de carte…',
-    searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'telephone', 'date_naissance'],
+    searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'telephone', 'date_naissance', 'adresse', 'saisi_par'],
     item: (r) => carteItem(r, [r.sexe, r.date_naissance ? 'né(e) le ' + naissanceAff(r.date_naissance) : ''].filter(Boolean).join(' · ')),
     columns: [{ label: '', render: (r) => vignette(r, 'sm') }, { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'sexe', label: 'Sexe' },
       { key: 'date_naissance', label: 'Naissance' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' }, { label: 'Produite le', render: (r) => fmtDate(r.date_production) }],
@@ -1046,10 +1235,10 @@ VIEWS.distribution = async (el, param) => {
   let lignes = [];
   const fdDist = filtreDates('fd-dist', () => { if ($('#tbl')) { table.setRows(lignes.filter(fdDist.test)); table.clear(); } }, 'date_enregistrement');
   const opt = (v, l) => `<option value="${esc(v)}" ${v === source ? 'selected' : ''}>${esc(l)}</option>`;
-  el.innerHTML = `<div class="page-head"><div><h1>Distribution des cartes</h1><div class="muted">Choisissez un agent, cochez tout ou une partie des cartes puis remettez-les. Un bénéficiaire se présente au Service Régional ? Choisissez « Toutes les cartes », recherchez-le puis faites une <b>remise directe</b>.</div></div>
+  el.innerHTML = `<div class="page-head"><div><h1>Distribution des cartes</h1>${lectureSeule() ? '<div class="muted">Consultation des cartes en <b>lecture seule</b> : filtrez par agent, statut, date ou groupe d\'enrôlement, ouvrez une fiche ou exportez la liste.</div>' : `<div class="muted">Choisissez un agent, cochez tout ou une partie des cartes puis remettez-les. Un bénéficiaire se présente au Service Régional ? Choisissez « Toutes les cartes », recherchez-le puis faites une <b>remise directe</b>.</div>`}</div>
     <button class="btn" id="exp">Exporter la liste</button></div>
     <div class="card"><div class="toolbar">
-      <div class="field" style="align-self:flex-end">${btnScanner('dscan')}</div>
+      <div class="field" style="align-self:flex-end"><div class="btn-row">${btnScanner('dscan')}<button type="button" class="btn" id="dgrp">${ic('users', 18)}<span>Groupes d'enrôlement</span></button></div></div>
       <div class="field grow"><label>Agent / feuille</label><select id="src">
         ${opt('tout', '🔎 Toutes les cartes (rechercher un bénéficiaire)')}
         <optgroup label="Agents">${f.agents.map((a) => opt('agent:' + a.id, `${a.nom}${a.role === 'TSI' ? ' (TSI)' : ''} — ${a.PRODUITE || 0} à remettre${a.actif !== 'OUI' ? ' (inactif)' : ''}`)).join('')}</optgroup>
@@ -1070,12 +1259,13 @@ VIEWS.distribution = async (el, param) => {
     { label: 'Remise agent', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) },
     { label: 'Remise bénéf.', optionnel: true, render: (r) => fmtDate(r.date_remise_benef) },
     { label: 'Enregistré le', render: (r) => fmtDate(r.date_enregistrement) },
+    { key: 'adresse', label: 'Adresse', optionnel: true },
   ];
   const table = dataTable($('#tbl'), {
     item: (r) => carteItem(r, r.agent_nom ? `Agent : ${esc(r.agent_nom)}` : (r.inconnu === 'OUI' ? '' : `Feuille : ${esc(r.agent_feuille)}`)),
-    rows: [], columns: cols, selectable: true, onRowClick: (r) => detailCarte(r.id),
-    placeholder: 'Rechercher n° carte, code d\'immatriculation, nom…', searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'attribue_par', 'agent_nom', 'telephone', 'date_naissance', 'cni'],
-    actions: [
+    rows: [], columns: cols, selectable: !lectureSeule(), onRowClick: (r) => detailCarte(r.id),
+    placeholder: 'Rechercher n° carte, code d\'immatriculation, nom…', searchKeys: ['numero_carte', 'code_immatriculation', 'code_famille', 'nom_complet', 'commune', 'qualite', 'attribue_par', 'agent_nom', 'telephone', 'date_naissance', 'cni', 'adresse', 'saisi_par'],
+    actions: lectureSeule() ? [] : [
       { label: 'Remettre à l\'agent', cls: 'primary', visible: (rows) => rows.some((r) => r.statut === 'PRODUITE' && (r.agent_id || source.startsWith('feuille:'))), onClick: (rows, b) => remettre(rows, b) },
       { label: 'Remise directe au bénéficiaire', cls: 'primary', visible: (rows) => rows.some((r) => r.statut === 'PRODUITE'), onClick: (rows, b) => remiseDirecte(rows, b) },
       { label: 'Annuler la remise', visible: (rows) => rows.some((r) => r.statut === 'REMISE_AGENT' || r.remise_directe === 'OUI'), onClick: (rows, b) => annuler(rows, b) },
@@ -1097,6 +1287,14 @@ VIEWS.distribution = async (el, param) => {
     if ($('#tbl')) { table.setRows(rows.filter(fdDist.test)); table.clear(); }
   }
   $('#src').onchange = (e) => { source = e.target.value; table.setQuery(''); charger(); };
+  // responsable d'un enrôlement de groupe : on retrouve toutes les cartes du groupe en une fois
+  $('#dgrp').onclick = async () => {
+    if (source !== 'tout') { source = 'tout'; $('#src').value = 'tout'; await charger(); }
+    const g = await choisirGroupe(lignes, 'Choisissez le groupe : ses cartes sont affichées et cochées, puis faites une remise directe en indiquant le responsable.');
+    if (!g) return;
+    table.setQuery(''); fdDist.appliquer(g); table.selectAll();
+    toast(`${table.filtered().length} carte(s) du groupe affichée(s) et cochée(s).`, 'ok');
+  };
   // bénéficiaire au Service Régional : on scanne sa CNI pour retrouver sa carte parmi toutes les cartes
   $('#dscan').onclick = async () => {
     const r = await scannerCni();
@@ -1142,13 +1340,14 @@ VIEWS.distribution = async (el, param) => {
         ${autres ? `<div class="alert warn small">${autres} carte(s) ignorée(s) : déjà chez l'agent ou déjà remise(s).</div>` : ''}
         <p class="muted small">Vérifiez l'identité du bénéficiaire (photo, nom, code) avant de confirmer.</p>
         ${listeCartes(ok)}<div style="height:12px"></div>
+        ${blocResponsable(!!(fdDist.groupe && ok.length > 1))}
         <div class="grid g2"><div class="field"><label>Date de remise</label><input type="date" id="rd-date" value="${today()}" max="${today()}"></div>
         <div class="field"><label>Observation (facultatif)</label><input type="text" id="rd-obs" placeholder="ex. CNI n° …, retrait par un parent…"></div></div>`,
       foot: '<button class="btn" data-close>Annuler</button><button class="btn primary" id="rd-ok">Confirmer la remise</button>',
     });
-    observerPhotos(m.el);
+    observerPhotos(m.el); brancherResponsable(m.el);
     $('#rd-ok', m.el).onclick = (e) => run(e.target, async () => {
-      const r = await api('cartes.remiseDirecte', { ids: ok.map((x) => x.id), date: $('#rd-date', m.el).value, observation: $('#rd-obs', m.el).value });
+      const r = await api('cartes.remiseDirecte', { ids: ok.map((x) => x.id), date: $('#rd-date', m.el).value, observation: $('#rd-obs', m.el).value, retire_par: lireResponsable(m.el) });
       m.close();
       toast(`${r.remises} carte(s) remise(s) directement au bénéficiaire.` + (r.refus.length ? ` ${r.refus.length} refusée(s).` : ''), r.refus.length ? '' : 'ok');
       charger();
@@ -1267,7 +1466,7 @@ VIEWS.import = async (el) => {
     if (cur.length) morceaux.push(cur);
     btn.disabled = true; $('#file').disabled = true;
     $('#result').innerHTML = `<div class="card"><h3>Import en cours…</h3><div class="progress"><div id="bar" style="width:0"></div></div><div class="muted small" id="pg"></div></div>`;
-    let lotId = ''; let importees = 0; let doublons = 0; let rapprochees = 0; const rapport = {};
+    let lotId = ''; let importees = 0; let doublons = 0; let rapprochees = 0; let enrProduits = 0; const rapport = {};
     try {
       for (let i = 0; i < morceaux.length; i++) {
         $('#pg').textContent = `Envoi ${i + 1} / ${morceaux.length}…`;
@@ -1277,11 +1476,13 @@ VIEWS.import = async (el) => {
           const o = rapport[x.feuille] || (rapport[x.feuille] = { ...x, importees: 0, doublons: 0, hors_statut: 0 });
           o.importees += x.importees; o.doublons += x.doublons; o.hors_statut += x.hors_statut || 0;
         });
+        enrProduits += r.enrolements_produits || 0;
         rapprochees += r.rapprochees || 0;
         $('#bar').style.width = Math.round(((i + 1) / morceaux.length) * 100) + '%';
       }
       const champs = { numero_carte: 'N° carte', code_immatriculation: 'Code immatriculation', code_famille: 'Famille (N° adhésion)', statut_source: 'Statut', saisie_tel: 'Agent (tél. de saisie)', saisie_nom: 'Agent (nom de saisie)', saisie_prenom: 'Agent (prénom de saisie)', nom_complet: 'Nom complet', prenom: 'Prénom', nom: 'Nom', sexe: 'Sexe', date_naissance: 'Naissance', telephone: 'Téléphone', commune: 'Commune', qualite: 'Qualité', matricule_adherent: 'Matricule adhérent' };
       $('#result').innerHTML = `<div class="card"><div class="alert ok"><b>${nf(importees)}</b> carte(s) importée(s) avec le statut « Produite ». ${doublons ? `<b>${nf(doublons)}</b> doublon(s) ignoré(s) (n° de carte ou code d'immatriculation déjà présent).` : ''}</div>
+        ${enrProduits ? `<div class="alert info"><b>${nf(enrProduits)}</b> personne(s) enrôlée(s) par les agents ont maintenant leur carte (suivi des enrôlements mis à jour).</div>` : ''}
         ${rapprochees ? `<div class="alert info"><b>${nf(rapprochees)}</b> carte(s) correspondent à des réclamations traitées (même code d'immatriculation ou n° de carte) : elles ont été liées et les agents concernés notifiés.</div>` : ''}
         <div class="table-wrap"><table><thead><tr><th>Feuille</th><th>Rattachement</th><th>Importées</th><th>Doublons</th><th>Colonnes reconnues</th></tr></thead><tbody>
         ${Object.values(rapport).map((x) => `<tr><td data-label="Feuille">${esc(x.feuille)}</td><td data-label="Rattachement">${esc(x.rattachement)}</td><td data-label="Importées">${nf(x.importees)}${x.hors_statut ? ` <span class="small muted">(${nf(x.hors_statut)} non « PRODUITE »)</span>` : ''}</td><td data-label="Doublons">${nf(x.doublons)}</td>
@@ -1902,18 +2103,18 @@ VIEWS.reclamations = async (el) => {
   if (!el.isConnected) return; // page quittée pendant le chargement
   const tsis = users.filter((u) => u.role === 'TSI');
   el.innerHTML = `<div class="page-head"><div><h1>Réclamations</h1></div><div class="btn-row">
-      <button class="btn" id="redis">Répartir les non affectées</button><a class="btn primary" href="#/export">Exporter avec photos</a></div></div>
+      ${lectureSeule() ? '' : '<button class="btn" id="redis">Répartir les non affectées</button>'}<a class="btn primary" href="#/export">Exporter avec photos</a></div></div>
     <div class="card"><div class="toolbar">
       <div class="field"><label>Statut</label><select id="f-st"><option value="">Tous</option>${Object.entries(LIB.rec).map(([k, v]) => `<option value="${k}">${v[0]}</option>`).join('')}</select></div>
       <div class="field"><label>Type</label><select id="f-ty"><option value="">Tous</option>${Object.entries(LIB.typeRec).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select></div>
       <div class="field"><label>TSI</label><select id="f-tsi"><option value="">Tous</option>${tsis.map((u) => `<option value="${esc(u.id)}">${esc(u.nom_complet)}${u.indisponible === 'OUI' ? ' (indisponible)' : ''}</option>`).join('')}</select></div></div>
       <div id="tbl"></div></div>`;
-  const t = dataTable($('#tbl'), { rows: [], columns: colsRec(true, true), searchKeys: searchRec, selectable: true, onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; },
-    actions: [{ label: 'Transférer à un autre TSI', cls: 'primary', visible: (sel) => sel.some((r) => r.statut !== 'TRAITEE'),
+  const t = dataTable($('#tbl'), { rows: [], columns: colsRec(true, true), searchKeys: searchRec, selectable: !lectureSeule(), onRowClick: (r) => { location.hash = '#/reclamation/' + r.id; },
+    actions: lectureSeule() ? [] : [{ label: 'Transférer à un autre TSI', cls: 'primary', visible: (sel) => sel.some((r) => r.statut !== 'TRAITEE'),
       onClick: async (sel) => { if (await transfererReclamations(sel.filter((r) => r.statut !== 'TRAITEE').map((r) => r.id))) charger(); } }] });
   const charger = async () => { t.setRows(await api('reclamations.liste', { statut: $('#f-st').value, type: $('#f-ty').value, tsi_id: $('#f-tsi').value })); t.clear(); };
   ['#f-st', '#f-ty', '#f-tsi'].forEach((s) => { $(s).onchange = charger; });
-  $('#redis').onclick = (e) => run(e.target, async () => { const r = await api('reclamations.redistribuer'); toast(r.message || `${r.reparties} réclamation(s) réparties.`, 'ok'); charger(); });
+  if ($('#redis')) $('#redis').onclick = (e) => run(e.target, async () => { const r = await api('reclamations.redistribuer'); toast(r.message || `${r.reparties} réclamation(s) réparties.`, 'ok'); charger(); });
   charger();
 };
 
@@ -2169,9 +2370,10 @@ async function genererDechargePdf(d, p) {
   const groupes = [];
   d.lignes.forEach((c) => {
     const direct = benef && c.remise_directe === 'OUI';
-    const cle = direct ? `DIRECT|${c.remis_benef_par}` : benef ? c.agent_nom : `${c.agent_nom}|${String(c.date_remise_agent).slice(0, 10)}`;
+    const resp = benef && c.retire_par ? c.retire_par : '';
+    const cle = (direct ? `DIRECT|${c.remis_benef_par}` : benef ? c.agent_nom : `${c.agent_nom}|${String(c.date_remise_agent).slice(0, 10)}`) + (resp ? `|RESP|${resp}|${String(c.date_remise_benef).slice(0, 10)}` : '');
     let g = groupes.find((x) => x.cle === cle);
-    if (!g) { g = { cle, direct, agent: c.agent_nom || '—', jour: c.date_remise_agent, par: direct ? c.remis_benef_par : c.remis_agent_par, lignes: [] }; groupes.push(g); }
+    if (!g) { g = { cle, direct, resp, agent: c.agent_nom || '—', jour: c.date_remise_agent, par: direct ? c.remis_benef_par : c.remis_agent_par, remisPar: c.remis_benef_par, lignes: [] }; groupes.push(g); }
     g.lignes.push(c);
   });
   const entete = () => {
@@ -2187,9 +2389,9 @@ async function genererDechargePdf(d, p) {
     if (gi > 0) doc.addPage();
     entete();
     doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
-    doc.text(g.direct ? `Remises directes au Service Régional – ${g.par}` : `Agent : ${g.agent}`, 12, 37);
+    doc.text(g.resp ? `Retrait groupé – responsable : ${g.resp}` : g.direct ? `Remises directes au Service Régional – ${g.par}` : `Agent : ${g.agent}`, 12, 37);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    doc.text(g.direct ? `${g.lignes.length} carte(s) retirée(s) par les bénéficiaires au Service Régional` : benef ? `${g.lignes.length} carte(s) remise(s) aux bénéficiaires` : `Remise du ${jourFr(g.jour)} – ${g.lignes.length} carte(s)${g.par ? ' – remises par ' + g.par : ''}`, 12, 42);
+    doc.text(g.resp ? `${g.lignes.length} carte(s) retirée(s) le ${jourFr(g.lignes[0].date_remise_benef)} pour le compte des bénéficiaires (enrôlement de groupe)${g.direct ? ' au Service Régional' : ' auprès de ' + g.agent}` : g.direct ? `${g.lignes.length} carte(s) retirée(s) par les bénéficiaires au Service Régional` : benef ? `${g.lignes.length} carte(s) remise(s) aux bénéficiaires` : `Remise du ${jourFr(g.jour)} – ${g.lignes.length} carte(s)${g.par ? ' – remises par ' + g.par : ''}`, 12, 42);
     const avecNum = g.lignes.some((c) => c.numero_carte);
     const head0 = benef ? [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', g.direct ? 'Agent (enrôlement)' : 'Téléphone', 'Remise le', 'Émargement']]
       : [['N°', 'N° carte', 'Code immat.', 'Bénéficiaire', 'Date naiss.', 'Qualité', 'Commune']];
@@ -2218,7 +2420,10 @@ async function genererDechargePdf(d, p) {
       doc.text('Date et signature :', x + 3, y + 26);
     };
     const bw = (W - 24 - 6) / 2;
-    if (g.direct) {
+    if (g.resp) {
+      boite(12, bw, g.direct ? 'Remis par (Service Régional)' : 'Remis par (agent)', `${g.remisPar || g.agent} certifie avoir remis ces cartes au responsable du groupe.`);
+      boite(12 + bw + 6, bw, 'Reçu par (responsable du groupe)', `${g.resp} reconnaît avoir reçu ${g.lignes.length} carte(s) pour le compte des bénéficiaires.`);
+    } else if (g.direct) {
       boite(12, bw, 'Remis par (Service Régional)', `${g.par} certifie avoir remis ces cartes aux bénéficiaires.`);
       boite(12 + bw + 6, bw, 'Visa SEN-CSU', 'Responsable du Service Régional');
     } else if (benef) {
@@ -2341,13 +2546,14 @@ VIEWS.maintenance = async (el) => {
 };
 
 /* ---------- Import d'utilisateurs (administrateur) ---------- */
-const ROLES_IMPORT = ['Agent de promotion', 'Agent de bureau', 'TSI', 'Distribution', 'Administrateur'];
+const ROLES_IMPORT = ['Agent de promotion', 'Agent de bureau', 'TSI', 'Distribution', 'Superviseur', 'Administrateur'];
 function roleTexte(t) {
   const n = norm(t);
   if (!n) return '';
   if (n.startsWith('tsi') || n.includes('technicien')) return 'TSI';
   if (n.includes('distrib')) return 'Distribution';
   if (n.startsWith('admin')) return 'Administrateur';
+  if (n.includes('superv') || n.includes('chef')) return 'Superviseur';
   if (n.includes('bureau')) return 'Agent de bureau';
   if (n.includes('promo') || n.startsWith('agent')) return 'Agent de promotion';
   return '';
@@ -2574,5 +2780,466 @@ function start() {
   // rafraîchir le profil (rôle modifié, compte désactivé…)
   api('auth.moi').then((u) => { S.user = u; localStorage.setItem('cmu_user', JSON.stringify(u)); }).catch(() => {});
 }
+/* ===================== Enrôlements (saisie légère, hors connexion possible) ===================== */
+const TYPES_ENR = {
+  FAMILLE: ['Individuel / familial', 'Un adhérent seul, ou un adhérent et ses personnes à charge.'],
+  RAJOUT: ['Rajout', 'Rattacher une ou des personnes à charge à un adhérent existant.'],
+  GROUPE: ['Groupe', 'Plusieurs adhésions enrôlées ensemble au même lieu.'],
+};
+const LIB_ENR = { EN_ATTENTE: ['En attente de production', 'jaune'], PARTIEL: ['Produit en partie', 'bleu'], PRODUIT: ['Produit', 'vert'] };
+const LIB_PERS = { EN_ATTENTE: ['À produire', 'jaune'], PRODUITE: ['Carte produite', 'vert'] };
+
+/* ---------- File d'attente hors connexion (IndexedDB) ---------- */
+const FileEnr = (() => {
+  let dbp = null;
+  const db = () => dbp || (dbp = new Promise((res, rej) => {
+    const r = indexedDB.open('sen-csu', 1);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('enrolements')) r.result.createObjectStore('enrolements', { keyPath: 'client_id' }); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (mode, fn) => {
+    const d = await db();
+    return new Promise((res, rej) => {
+      const t = d.transaction('enrolements', mode); const req = fn(t.objectStore('enrolements'));
+      t.oncomplete = () => res(req ? req.result : undefined); t.onerror = () => rej(t.error);
+    });
+  };
+  return {
+    put: (x) => tx('readwrite', (s) => s.put(x)),
+    del: (id) => tx('readwrite', (s) => s.delete(id)),
+    get: (id) => tx('readonly', (s) => s.get(id)),
+    async mes() { try { return ((await tx('readonly', (s) => s.getAll())) || []).filter((x) => S.user && x.agent_id === S.user.id); } catch (e) { return []; } },
+  };
+})();
+
+let syncEnr = false;
+/** Envoie les enrôlements en attente : images d'abord (une par une), puis le dossier. Les erreurs de saisie restent dans la file. */
+async function synchroniserEnrolements(manuel = false) {
+  if (syncEnr || !S.user || S.user.role !== 'AGENT' || !navigator.onLine) return { envoyes: 0 };
+  syncEnr = true;
+  let envoyes = 0, erreurs = 0;
+  try {
+    const items = (await FileEnr.mes()).filter((x) => manuel || x.etat !== 'ERREUR').sort((a, b) => String(a.date_saisie).localeCompare(b.date_saisie));
+    for (const it of items) {
+      try {
+        it.etat = 'ENVOI'; await FileEnr.put(it); majBadgeFile();
+        for (const k of Object.keys(it.images)) {
+          const im = it.images[k];
+          if (!im.id) { im.id = (await api('photos.televerser', { base64: im.base64 || String(im.preview).split(',')[1], mime: 'image/jpeg' })).id; await FileEnr.put(it); }
+        }
+        const idDe = (k) => (k && it.images[k] ? it.images[k].id : '');
+        const payload = {
+          client_id: it.client_id, type: it.type, lieu: it.lieu, date_saisie: it.date_saisie,
+          dossiers: it.dossiers.map((d) => ({ adherent: d.adherent, recu_id: idDe(d.recu), personnes: d.personnes.map((p) => ({ ...p, photo: undefined, photo_id: p.photo_id || idDe(p.photo) })) })),
+        };
+        if (it.modifier) await api('enrolements.modifier', { id: it.modifier, dossier: payload.dossiers[0] });
+        else await api('enrolements.creer', payload);
+        await FileEnr.del(it.client_id); envoyes++;
+      } catch (e) {
+        if (e.reseau) { it.etat = 'ATTENTE'; await FileEnr.put(it); break; }
+        it.etat = 'ERREUR'; it.erreur = e.message; await FileEnr.put(it); erreurs++;
+      }
+    }
+  } finally { syncEnr = false; majBadgeFile(); }
+  if (envoyes) toast(`${envoyes} enrôlement(s) envoyé(s) au serveur.`, 'ok');
+  if (erreurs) toast(`${erreurs} enrôlement(s) refusé(s) : corrigez-les dans « Mes enrôlements ».`, 'err');
+  if ((envoyes || erreurs) && /^#\/mes-enrolements/.test(location.hash)) route();
+  return { envoyes, erreurs };
+}
+async function majBadgeFile() {
+  const n = (await FileEnr.mes()).length;
+  $$('[data-file-enr]').forEach((e) => { e.textContent = n || ''; e.hidden = !n; });
+}
+window.addEventListener('online', () => setTimeout(() => synchroniserEnrolements(), 1500));
+setInterval(() => synchroniserEnrolements(), 90000);
+setTimeout(() => { majBadgeFile(); synchroniserEnrolements(); }, 4000);
+
+/** Prépare la lecture de CNI hors connexion (télécharge une fois le module, gardé en cache par l'application). */
+function prechargerOcr() {
+  if (!navigator.onLine || window.__ocrPrecharge || !window.OcrCni) return;
+  window.__ocrPrecharge = true;
+  const CDN = (window.CMU_CONFIG && window.CMU_CONFIG.OCR_CDN) || 'https://cdn.jsdelivr.net/npm/';
+  ['tesseract.js@5.1.1/dist/tesseract.min.js', 'tesseract.js@5.1.1/dist/worker.min.js', 'tesseract.js-core@5.1.1/tesseract-core-simd-lstm.wasm.js',
+    'tesseract.js-core@5.1.1/tesseract-core-lstm.wasm.js', '@tesseract.js-data/fra/4.0.0_best_int/fra.traineddata.gz']
+    .forEach((u) => fetch(CDN + u, { mode: 'cors' }).catch(() => {}));
+}
+
+/* ---------- Saisie ---------- */
+const nouvelIdClient = () => 'e' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+VIEWS.enrolement = async (el, param) => {
+  // param : « q:<client_id> » (reprendre un enrôlement de la file) ou « <id> » (modifier un enrôlement envoyé)
+  let type = '', modifier = '', fileId = '', initial = null;
+  const images = {}; // clé -> { base64, preview } (nouvelle image) ou { id, preview } (image déjà envoyée)
+  const cniF = {}; // clé de personne -> { recto, verso } pour la lecture de CNI
+  if (param && param.startsWith('q:')) {
+    const it = await FileEnr.get(param.slice(2));
+    if (it) { initial = it; type = it.type; fileId = it.client_id; modifier = it.modifier || ''; Object.assign(images, it.images); }
+  } else if (param) {
+    const liste = await api('enrolements.liste', {});
+    const d = liste.find((x) => x.id === param);
+    if (!d) throw new Error('Enrôlement introuvable.');
+    if (d.personnes.some((p) => p.statut === 'PRODUITE')) throw new Error('Cet enrôlement a déjà une carte produite : il ne peut plus être modifié.');
+    modifier = d.id; type = d.type;
+    images.recu_0 = { id: d.recu_id };
+    initial = { type: d.type, lieu: d.lieu, dossiers: [{ adherent: d.adherent_code ? { code: d.adherent_code } : null, recu: 'recu_0',
+      personnes: d.personnes.map((p, i) => { images['ph_0_' + i] = { id: p.photo_id }; return { ...p, photo: 'ph_0_' + i }; }) }] };
+    api('enrolements.images', { ids: Object.values(images).map((x) => x.id) }).then((r) => {
+      Object.values(images).forEach((x) => { if (r[x.id]) x.preview = r[x.id]; });
+      $$('[data-enr-photo]', el).forEach((inp) => { const im = images[inp.dataset.enrPhoto]; if (im && im.preview) apercu(inp.dataset.enrPhoto, im.preview, 'enregistrée'); });
+    }).catch(() => {});
+  }
+  if (!el.isConnected) return;
+  prechargerOcr();
+  const titre = modifier ? 'Modifier l\'enrôlement' : fileId ? 'Reprendre l\'enrôlement' : 'Nouvel enrôlement';
+  el.innerHTML = `<div class="page-head"><div><h1>${titre}</h1><div class="muted">Saisie de suivi : l'enrôlement officiel se fait toujours sur la plateforme habituelle. ${navigator.onLine ? '' : '<b>Hors connexion</b> : l\'enrôlement sera envoyé automatiquement au retour du réseau.'}</div></div>
+    <a class="btn" href="#/mes-enrolements">${ic('list', 18)}<span>Mes enrôlements</span> <span class="badge jaune" data-file-enr hidden></span></a></div>
+    ${modifier || fileId ? '' : `<div class="choices">${Object.entries(TYPES_ENR).map(([k, [l, d]]) => `<button type="button" class="choice" data-type="${k}"><b>${l}</b><span>${d}</span></button>`).join('')}</div>`}
+    <div id="enr-form"></div>`;
+  majBadgeFile();
+
+  const personneHtml = (dk, pi, estAdh, p = {}) => {
+    const k = `${dk}_${pi}`;
+    return `<div class="person ${estAdh ? 'adh' : 'pac'}" data-pers="${k}" ${p.id ? `data-id="${esc(p.id)}"` : ''}>
+      <div class="person-head"><b data-num>${estAdh ? 'Adhérent' : 'Personne à charge'}</b>${estAdh ? '' : `<button type="button" class="btn sm" data-del-pers="${k}">${ic('close', 16)}<span>Retirer</span></button>`}</div>
+      <section class="sous-bloc"><h4>${ic('scan', 16)} CNI (facultatif) : lecture automatique</h4>
+        <div class="ptiles">${photoInput(`cni_${k}_recto`, 'Recto de la CNI', false, 'doc')}${photoInput(`cni_${k}_verso`, 'Verso de la CNI', false, 'doc')}</div>
+        <div class="ocr-etat" data-ocr="${k}" hidden></div></section>
+      <section class="sous-bloc"><h4>${ic('users', 16)} Identité</h4><div class="grid g3">
+        ${estAdh ? '' : `<div class="field"><label>Lien avec l'adhérent <span class="req">*</span></label><select name="lien">${opts(REF.liens.filter((l) => l !== 'Lui même'), p.lien || '', '—')}</select></div>`}
+        <div class="field"><label>Prénom(s) <span class="req">*</span></label><input type="text" name="prenom" value="${esc(p.prenom || '')}" autocomplete="off" style="text-transform:uppercase"></div>
+        <div class="field"><label>Nom <span class="req">*</span></label><input type="text" name="nom" value="${esc(p.nom || '')}" autocomplete="off" style="text-transform:uppercase"></div>
+        <div class="field"><label>Sexe <span class="req">*</span></label><select name="sexe">${opts(REF.sexes, p.sexe || '', '—')}</select></div>
+        <div class="field"><label>Date de naissance <span class="req">*</span></label><input type="date" name="date_naissance" value="${esc(p.date_naissance || '')}" max="${today()}"></div>
+        <div class="field"><label>Téléphone</label><input type="tel" name="telephone" inputmode="numeric" maxlength="9" placeholder="771234567" value="${esc(p.telephone || '')}"></div>
+        <div class="field"><label>N° CNI (NIN) ou n° d'extrait</label><input type="text" name="nin" value="${esc(p.nin || '')}" autocomplete="off" inputmode="numeric"></div></div>
+        <div data-doublon></div></section>
+      <section class="sous-bloc"><h4>${ic('camera', 16)} Photo de profil <span class="req">*</span></h4>
+        <div class="ptiles">${photoInputEnr(`ph_${k}`, 'Photo du visage', true, 'portrait')}</div></section></div>`;
+  };
+  // tuile photo dont l'image est gardée dans « images » (pour la file hors connexion)
+  const photoInputEnr = (key, label, requis, cls) => photoInput(key, label, requis, cls).replace('data-photo=', 'data-enr-photo=');
+
+  const dossierHtml = (di, d = {}) => {
+    const dk = `d${di}`;
+    const pers = d.personnes && d.personnes.length ? d.personnes : (type === 'RAJOUT' ? [{}] : [{}]);
+    return `<div class="card enr-dossier" data-dos="${dk}">
+      ${type === 'GROUPE' ? `<div class="page-head" style="margin-bottom:6px"><h2 style="margin:0" data-dos-num>Adhésion</h2><button type="button" class="btn sm" data-del-dos="${dk}">${ic('close', 16)}<span>Retirer l'adhésion</span></button></div>` : ''}
+      ${type === 'RAJOUT' ? `<div class="sous-bloc rajout"><h4>${ic('search', 16)} Adhérent existant</h4>
+        <div class="grid g3"><div class="field"><label>Code d'immatriculation</label><input type="text" name="adh_code" value="${esc((d.adherent && d.adherent.code) || '')}" style="text-transform:uppercase" autocomplete="off"></div>
+        <div class="field"><label>ou n° CNI de l'adhérent</label><input type="text" name="adh_nin" value="${esc((d.adherent && d.adherent.nin) || '')}" inputmode="numeric" autocomplete="off"></div>
+        <div class="field" style="align-self:flex-end"><button type="button" class="btn" data-chercher="${dk}">${ic('search', 18)}<span>Rechercher l'adhérent</span></button></div></div>
+        <div data-adh-res></div></div>` : ''}
+      <div data-pers-liste>${pers.map((p, pi) => personneHtml(dk, pi, type !== 'RAJOUT' && pi === 0, p)).join('')}</div>
+      <button type="button" class="btn add-b" data-add-pers="${dk}">${ic('plus', 18)}<span>Ajouter une personne à charge</span></button>
+      <div class="sous-bloc"><h4>${ic('file', 16)} Reçu de paiement <span class="req">*</span></h4><div class="ptiles">${photoInputEnr(`recu_${dk}`, 'Photo ou PDF du reçu', true, 'doc')}</div></div></div>`;
+  };
+
+  const renderForm = () => {
+    $$('.choice', el).forEach((c) => c.classList.toggle('active', c.dataset.type === type));
+    const dossiers = initial ? initial.dossiers : [{}];
+    $('#enr-form').innerHTML = `<form id="ef" class="form-etapes" novalidate>
+      ${type === 'GROUPE' ? `<div class="card"><h2>Groupe</h2><div class="field"><label>Lieu de l'enrôlement <span class="req">*</span></label><input type="text" name="lieu" value="${esc((initial && initial.lieu) || '')}" placeholder="ex. Quartier Tefess, Mbour" style="text-transform:uppercase"></div></div>` : ''}
+      <div id="dossiers">${dossiers.map((d, i) => dossierHtml(i, d)).join('')}</div>
+      ${type === 'GROUPE' && !modifier ? `<button type="button" class="btn add-b" id="add-dos" style="margin-bottom:16px">${ic('plus', 18)}<span>Ajouter une adhésion au groupe</span></button>` : ''}
+      <div class="card"><div id="ef-err"></div><div class="btn-row"><button type="submit" class="btn primary big-action" id="ef-ok">${ic('check', 20)}<span>${modifier ? 'Enregistrer les modifications' : 'Valider l\'enrôlement'}</span></button>
+        ${fileId ? '<button type="button" class="btn danger" id="ef-suppr">Supprimer de la file</button>' : ''}</div></div></form>`;
+    // réaffiche les images déjà choisies (reprise depuis la file)
+    if (initial) {
+      initial.dossiers.forEach((d, di) => {
+        const dk = `d${di}`;
+        if (d.recu && images[d.recu]) { images[`recu_${dk}`] = images[d.recu]; if (images[d.recu].preview) apercu(`recu_${dk}`, images[d.recu].preview); }
+        d.personnes.forEach((p, pi) => { if (p.photo && images[p.photo]) { images[`ph_${dk}_${pi}`] = images[p.photo]; if (images[p.photo].preview) apercu(`ph_${dk}_${pi}`, images[p.photo].preview); } });
+      });
+    }
+    numeroter();
+    brancher();
+  };
+  const numeroter = () => {
+    $$('.enr-dossier', el).forEach((d, i) => { const n = $('[data-dos-num]', d); if (n) n.textContent = `Adhésion ${i + 1}`;
+      let pac = 0; $$('.person', d).forEach((p) => { if (p.classList.contains('pac')) $('[data-num]', p).textContent = `Personne à charge ${++pac}`; }); });
+  };
+  function apercu(key, src, info) {
+    const inp = $(`[data-enr-photo="${CSS.escape(key)}"]`, el); if (!inp) return;
+    const t = inp.closest('.ptile'); const img = $('img', t); img.src = src; img.style.display = ''; t.classList.add('rempli');
+    const i = $('[data-photo-info]', t); if (i) i.textContent = info || 'changer';
+  }
+
+  /* ----- lecture de CNI (remplit les champs vides de la personne) ----- */
+  async function lireCniPersonne(k) {
+    const f = cniF[k] || {}; const bloc = $(`[data-pers="${k}"]`, el); const z = $(`[data-ocr="${k}"]`, el);
+    if (!bloc || !z || (!f.recto && !f.verso)) return;
+    if (!window.OcrCni) { z.hidden = false; z.className = 'ocr-etat warn'; z.textContent = 'Lecture automatique indisponible : saisissez les informations.'; return; }
+    z.hidden = false; z.className = 'ocr-etat en-cours';
+    z.innerHTML = '<div class="ocr-ligne"><span data-t>Lecture de la carte…</span></div><div class="progress"><div data-p style="width:0"></div></div>';
+    try {
+      const r = await OcrCni.lire(f.recto, f.verso, ({ etape, pct }) => { const t = $('[data-t]', z), p = $('[data-p]', z); if (t) t.textContent = etape; if (p) p.style.width = pct + '%'; });
+      const v = { prenom: r.prenom, nom: r.nom, sexe: r.sexe, date_naissance: r.date_naissance && r.date_naissance <= today() ? r.date_naissance : '', nin: r.nin || '' };
+      const remplis = [];
+      Object.entries(v).forEach(([n, val]) => {
+        const i = $(`[name="${n}"]`, bloc);
+        if (!val || !i || (i.value && !i.classList.contains('ocr'))) return;
+        if (i.tagName === 'SELECT' && ![...i.options].some((o) => o.value === val)) return;
+        i.value = val; i.classList.add('ocr'); remplis.push(n === 'nin' ? 'NIN' : n.replace('_', ' '));
+      });
+      z.className = 'ocr-etat ' + (remplis.length ? 'ok' : 'warn');
+      z.innerHTML = remplis.length ? `<div class="ocr-ligne"><span><b>Carte lue</b> : ${remplis.join(', ')}. Vérifiez les champs surlignés.${!r.nin && !f.verso ? ' Le NIN se lit au verso.' : ''}</span></div>`
+        : '<div class="ocr-ligne"><span>Rien n\'a pu être lu : reprenez la photo bien à plat ou saisissez les informations.</span></div>';
+      verifierNin(bloc);
+    } catch (e) { z.className = 'ocr-etat warn'; z.textContent = 'Lecture impossible : ' + e.message; }
+  }
+  /* ----- doublon de NIN (si en ligne) ----- */
+  async function verifierNin(bloc) {
+    const zone = $('[data-doublon]', bloc); const v = ($('[name=nin]', bloc).value || '').replace(/\D/g, '');
+    if (!/^[12]\d{12,13}$/.test(v) || !navigator.onLine) { zone.innerHTML = ''; return; }
+    try {
+      const [r] = await api('reclamations.verifierPieces', { pieces: [v] });
+      zone.innerHTML = r.cartes.length ? `<div class="alert warn small">Ce n° CNI a déjà une carte : ${r.cartes.map((c) => `<b>${esc(c.code_immatriculation)}</b> ${esc(c.nom_complet)} (${(LIB.carte[c.statut] || [c.statut])[0]})`).join(', ')}. Inutile de l'enrôler à nouveau.</div>` : '';
+    } catch (e) { zone.innerHTML = ''; }
+  }
+
+  function brancher() {
+    const f = $('#ef');
+    f.addEventListener('change', async (e) => {
+      if (e.target.classList.contains('ocr')) e.target.classList.remove('ocr');
+      const enr = e.target.closest('[data-enr-photo]'), cni = e.target.closest('[data-photo]');
+      const inp = enr || cni;
+      if (!inp || !inp.files || !inp.files[0]) return;
+      const key = enr ? enr.dataset.enrPhoto : cni.dataset.photo;
+      const t = inp.closest('.ptile'); const info = $('[data-photo-info]', t);
+      try {
+        let fichier = inp.files[0];
+        if (estPdf(fichier)) { info.textContent = 'Lecture du PDF…'; fichier = (await pdfEnImages(fichier, 1))[0]; }
+        if (key.startsWith('cni_')) {
+          info.textContent = 'Cadrage…';
+          const c = await cadrerPiece(fichier, true);
+          const p = await compresserImage(c.blob, 500, 0.7);
+          const img = $('img', t); img.src = p.preview; img.style.display = ''; t.classList.add('rempli'); info.textContent = c.quad ? 'Cadrée' : 'Non cadrée';
+          const m = key.match(/^cni_(.+)_(recto|verso)$/);
+          (cniF[m[1]] = cniF[m[1]] || {})[m[2]] = c.blob;
+          lireCniPersonne(m[1]);
+          return;
+        }
+        if (key.startsWith('recu_')) { const c = await cadrerPiece(fichier, false); fichier = c.blob || fichier; }
+        const p = await compresserImage(fichier, key.startsWith('ph_') ? 600 : 1400, key.startsWith('ph_') ? 0.72 : 0.7);
+        images[key] = { preview: p.preview };
+        apercu(key, p.preview, `${p.taille} Ko · changer`);
+      } catch (err) { toast(err.message, 'err'); }
+    });
+    f.addEventListener('input', (e) => {
+      if (e.target.classList.contains('ocr')) e.target.classList.remove('ocr');
+      if (e.target.name === 'nin') { const b = e.target.closest('.person'); clearTimeout(b._t); b._t = setTimeout(() => verifierNin(b), 700); }
+    });
+    f.addEventListener('click', async (e) => {
+      const add = e.target.closest('[data-add-pers]');
+      if (add) {
+        const d = $(`[data-dos="${add.dataset.addPers}"]`, el); const liste = $('[data-pers-liste]', d);
+        const n = Math.max(-1, ...$$('.person', d).map((p) => Number(p.dataset.pers.split('_').pop()))) + 1;
+        liste.insertAdjacentHTML('beforeend', personneHtml(add.dataset.addPers, n, false)); numeroter();
+        liste.lastElementChild.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
+      }
+      const delP = e.target.closest('[data-del-pers]');
+      if (delP) { e.preventDefault(); const b = $(`[data-pers="${delP.dataset.delPers}"]`, el); if (await confirmer('Retirer cette personne à charge ?')) { b.remove(); numeroter(); } return; }
+      const delD = e.target.closest('[data-del-dos]');
+      if (delD) { if ($$('.enr-dossier', el).length < 2) return toast('Un groupe compte au moins une adhésion.', 'err'); if (await confirmer('Retirer cette adhésion du groupe ?')) { $(`[data-dos="${delD.dataset.delDos}"]`, el).remove(); numeroter(); } return; }
+      if (e.target.closest('#add-dos')) {
+        const n = Math.max(...$$('.enr-dossier', el).map((d) => Number(d.dataset.dos.slice(1)))) + 1;
+        $('#dossiers').insertAdjacentHTML('beforeend', dossierHtml(n)); numeroter(); $('#dossiers').lastElementChild.scrollIntoView({ behavior: 'smooth', block: 'start' }); return;
+      }
+      const ch = e.target.closest('[data-chercher]');
+      if (ch) {
+        const d = $(`[data-dos="${ch.dataset.chercher}"]`, el); const res = $('[data-adh-res]', d);
+        const code = $('[name=adh_code]', d).value.trim(), nin = $('[name=adh_nin]', d).value.trim();
+        if (!code && !nin) return toast('Saisissez le code d\'immatriculation ou le n° CNI de l\'adhérent.', 'err');
+        if (!navigator.onLine) { res.innerHTML = '<div class="alert info small">Hors connexion : l\'adhérent sera vérifié à l\'envoi. S\'il est introuvable, l\'enrôlement sera refusé et restera à corriger.</div>'; return; }
+        await run(ch, async () => {
+          try { const a = await api('enrolements.chercherAdherent', { code, nin }); res.innerHTML = `<div class="alert ok small">Adhérent trouvé : <b>${esc(a.nom)}</b> – code ${esc(a.code)}${a.source === 'SUNUCSU' ? ' (base SEN-CSU)' : a.source === 'ENROLEMENT' ? ' (enrôlé, carte pas encore produite)' : ''}.</div>`; if (a.code) $('[name=adh_code]', d).value = a.code; }
+          catch (err) { res.innerHTML = `<div class="alert err small">${esc(err.message)}</div>`; }
+        });
+        return;
+      }
+      if (e.target.closest('#ef-suppr')) { if (await confirmer('Supprimer cet enrôlement non envoyé ? Les informations saisies seront perdues.')) { await FileEnr.del(fileId); majBadgeFile(); location.hash = '#/mes-enrolements'; } }
+    });
+    f.onsubmit = async (e) => { e.preventDefault(); await valider(); };
+  }
+
+  /* ----- lecture du formulaire + contrôles ----- */
+  function lire() {
+    const err = [];
+    const it = { client_id: fileId || nouvelIdClient(), agent_id: S.user.id, type, lieu: ($('#ef [name=lieu]') || {}).value || '', date_saisie: new Date().toISOString(), modifier, images: {}, dossiers: [] };
+    if (type === 'GROUPE' && !it.lieu.trim()) err.push('Indiquez le lieu de l\'enrôlement du groupe.');
+    $$('.enr-dossier', el).forEach((dEl, di) => {
+      const dk = dEl.dataset.dos, nomD = type === 'GROUPE' ? `Adhésion ${di + 1} – ` : '';
+      const d = { personnes: [] };
+      if (type === 'RAJOUT') {
+        d.adherent = { code: $('[name=adh_code]', dEl).value.trim().toUpperCase(), nin: $('[name=adh_nin]', dEl).value.trim() };
+        if (!d.adherent.code && !d.adherent.nin) err.push('Rajout : saisissez le code d\'immatriculation ou le n° CNI de l\'adhérent.');
+      }
+      if (!images[`recu_${dk}`]) err.push(`${nomD}reçu de paiement manquant.`); else { d.recu = `recu_${dk}`; it.images[d.recu] = images[d.recu]; }
+      const pers = $$('.person', dEl);
+      if (type === 'RAJOUT' && !pers.length) err.push('Rajout : ajoutez au moins une personne à charge.');
+      pers.forEach((pEl) => {
+        const k = pEl.dataset.pers, estAdh = pEl.classList.contains('adh');
+        const v = (n) => { const i = $(`[name="${n}"]`, pEl); return i ? i.value.trim() : ''; };
+        const p = { role: estAdh ? 'ADHERENT' : 'PAC', lien: estAdh ? 'Lui même' : v('lien'), prenom: v('prenom').toUpperCase(), nom: v('nom').toUpperCase(), sexe: v('sexe'),
+          date_naissance: v('date_naissance'), telephone: v('telephone').replace(/\D/g, ''), nin: v('nin').replace(/\s/g, '') };
+        if (pEl.dataset.id) p.id = pEl.dataset.id;
+        const qui = nomD + ($('[data-num]', pEl).textContent || '');
+        const manque = [];
+        if (!p.prenom) manque.push('prénom'); if (!p.nom) manque.push('nom'); if (!p.sexe) manque.push('sexe'); if (!p.date_naissance) manque.push('date de naissance');
+        if (!estAdh && !p.lien) manque.push('lien');
+        if (!images[`ph_${k}`]) manque.push('photo');
+        if (manque.length) err.push(`${qui} : ${manque.join(', ')}.`);
+        if (p.telephone && !/^(7[0-8]|3[03])\d{7}$/.test(p.telephone)) err.push(`${qui} : téléphone invalide (9 chiffres).`);
+        if (images[`ph_${k}`]) { p.photo = `ph_${k}`; it.images[p.photo] = images[p.photo]; if (images[p.photo].id) p.photo_id = images[p.photo].id; }
+        d.personnes.push(p);
+      });
+      it.dossiers.push(d);
+    });
+    return { it, err };
+  }
+
+  async function valider() {
+    const { it, err } = lire();
+    if (err.length) { $('#ef-err').innerHTML = `<div class="alert err"><b>À corriger :</b><ul>${err.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>`; $('#ef-err').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    $('#ef-err').innerHTML = '';
+    const nb = it.dossiers.reduce((s, d) => s + d.personnes.length, 0);
+    if (!(await confirmer(`${modifier ? 'Enregistrer les modifications' : 'Valider l\'enrôlement'} : <b>${it.dossiers.length}</b> adhésion(s), <b>${nb}</b> personne(s) ?`, 'Valider'))) return;
+    it.etat = 'ATTENTE';
+    await FileEnr.put(it); // toujours en file d'abord : rien n'est perdu si le réseau coupe pendant l'envoi
+    majBadgeFile();
+    if (navigator.onLine) {
+      await run($('#ef-ok'), async () => {
+        await synchroniserEnrolements(true);
+        const reste = await FileEnr.get(it.client_id);
+        if (reste && reste.etat === 'ERREUR') throw new Error(reste.erreur);
+        if (reste) toast('Connexion instable : l\'enrôlement est gardé sur le téléphone et sera envoyé automatiquement.', '');
+        else toast(modifier ? 'Modifications enregistrées.' : 'Enrôlement enregistré.', 'ok');
+        location.hash = '#/mes-enrolements';
+      }).catch(() => {});
+    } else {
+      toast('Hors connexion : enrôlement gardé sur le téléphone, il sera envoyé au retour du réseau.', 'ok');
+      location.hash = '#/mes-enrolements';
+    }
+  }
+
+  $$('.choice', el).forEach((c) => { c.onclick = () => { type = c.dataset.type; initial = null; renderForm(); }; });
+  if (type) renderForm();
+};
+
+/* ---------- Mes enrôlements (agent) ---------- */
+const personneLigne = (p) => `<div class="enr-p"><span class="ph sm ${p.photo_id ? '' : ''}" ${p.photo_id ? `data-enr-img="${esc(p.photo_id)}"` : ''}><span class="ph-ini">${esc(initiales(p.prenom + ' ' + p.nom))}</span></span>
+  <span class="enr-p-t"><b>${esc(p.prenom)} ${esc(p.nom)}</b><span class="muted small">${p.role === 'ADHERENT' ? 'Adhérent' : esc(p.lien)} · ${p.sexe === 'FEMININ' ? 'F' : 'M'} · ${fmtDate(p.date_naissance)}${p.nin ? ' · ' + esc(p.nin) : ''}</span></span>
+  ${p.statut ? badge(LIB_PERS, p.statut) : ''}${p.code_immatriculation ? ` <span class="chip">${esc(p.code_immatriculation)}</span>` : ''}</div>`;
+
+async function chargerImagesEnr(root) {
+  const ids = [...new Set($$('[data-enr-img]', root).map((e) => e.dataset.enrImg))];
+  for (let i = 0; i < ids.length; i += 20) {
+    try {
+      const r = await api('enrolements.images', { ids: ids.slice(i, i + 20) });
+      $$('[data-enr-img]', root).forEach((e) => { const d = r[e.dataset.enrImg]; if (d && !e.querySelector('img')) { e.innerHTML = `<img src="${d}" alt="">`; } });
+    } catch (e) { return; }
+  }
+}
+
+VIEWS['mes-enrolements'] = async (el) => {
+  el.innerHTML = `<div class="page-head"><div><h1>Mes enrôlements</h1><div class="muted">Suivi de vos enrôlements jusqu'à la production des cartes.</div></div>
+    <div class="btn-row"><button class="btn" id="me-sync">${ic('upload', 18)}<span>Synchroniser</span></button><a class="btn primary" href="#/enrolement">${ic('plus', 18)}<span>Nouvel enrôlement</span></a></div></div>
+    <div id="me-file"></div><div id="me-stats"></div><div id="me-liste">${loading()}</div>`;
+  const file = await FileEnr.mes();
+  $('#me-file').innerHTML = file.length ? `<div class="card"><h2>${ic('upload', 20)} Sur le téléphone, pas encore envoyés (${file.length})</h2>
+    ${file.map((it) => `<div class="enr-q ${it.etat === 'ERREUR' ? 'err' : ''}"><div><b>${esc(TYPES_ENR[it.type][0])}</b>${it.lieu ? ' – ' + esc(it.lieu) : ''} · ${it.dossiers.reduce((s, d) => s + d.personnes.length, 0)} personne(s) · saisi le ${fmtDate(it.date_saisie, 1)}
+      <div class="small">${it.dossiers.map((d) => esc(d.personnes.map((p) => p.prenom + ' ' + p.nom).join(', '))).join(' | ')}</div>
+      ${it.etat === 'ERREUR' ? `<div class="small err-t">Refusé par le serveur : ${esc(it.erreur)}</div>` : `<div class="small muted">${it.etat === 'ENVOI' ? 'Envoi en cours…' : 'En attente de réseau'}</div>`}</div>
+      <a class="btn sm" href="#/enrolement/q:${esc(it.client_id)}">${it.etat === 'ERREUR' ? 'Corriger' : 'Voir / modifier'}</a></div>`).join('')}</div>` : '';
+  $('#me-sync').onclick = (e) => run(e.target, async () => { if (!navigator.onLine) throw new Error('Pas de connexion pour le moment.'); const r = await synchroniserEnrolements(true); if (!r.envoyes && !r.erreurs) toast('Rien à envoyer.', 'ok'); });
+  let liste = [];
+  try {
+    const [l, st] = await Promise.all([api('enrolements.liste', {}), api('enrolements.stats', {})]);
+    if (!el.isConnected) return;
+    liste = l;
+    localStorage.setItem('cmu_mes_enr', JSON.stringify({ l, st, date: new Date().toISOString() }));
+    afficher(st, l, '');
+  } catch (e) {
+    const cache = JSON.parse(localStorage.getItem('cmu_mes_enr') || 'null');
+    if (cache) afficher(cache.st, cache.l, `Hors connexion : situation au ${fmtDate(cache.date, 1)}.`);
+    else $('#me-liste').innerHTML = `<div class="alert warn">${esc(e.message)}</div>`;
+  }
+  function afficher(st, l, note) {
+    $('#me-stats').innerHTML = `${note ? `<div class="alert info small">${esc(note)}</div>` : ''}<div class="stats">${stat(st.total.enroles, 'Personnes enrôlées')}${stat(st.total.produits, 'Cartes produites', 'vert')}${stat(st.total.reste, 'Reste à produire', 'jaune')}</div>`;
+    $('#me-liste').innerHTML = l.length ? l.map((d) => `<div class="card enr-d">
+      <div class="enr-d-h"><div><b>${esc(d.numero)}</b> · ${esc(TYPES_ENR[d.type][0])}${d.lieu ? ' – ' + esc(d.lieu) : ''}${d.adherent_code && d.type === 'RAJOUT' ? ` · adhérent ${esc(d.adherent_nom)} (${esc(d.adherent_code)})` : ''}
+        <div class="muted small">Enrôlé le ${fmtDate(d.date_enrolement, 1)} · ${d.nb_produites || 0}/${d.nb_personnes} carte(s) produite(s)</div></div>
+        <div class="btn-row">${badge(LIB_ENR, d.statut)}${d.statut === 'EN_ATTENTE' && navigator.onLine ? `<a class="btn sm" href="#/enrolement/${esc(d.id)}">Modifier</a><button class="btn sm danger" data-suppr="${esc(d.id)}">Supprimer</button>` : ''}</div></div>
+      ${d.personnes.map(personneLigne).join('')}</div>`).join('') : '<div class="card muted" style="text-align:center">Aucun enrôlement envoyé pour le moment.</div>';
+    chargerImagesEnr($('#me-liste'));
+    $$('[data-suppr]', el).forEach((b) => { b.onclick = async () => {
+      if (!(await confirmer('Supprimer cet enrôlement ? (possible tant qu\'aucune carte n\'est produite)', 'Supprimer'))) return;
+      run(b, async () => { await api('enrolements.supprimer', { id: b.dataset.suppr }); toast('Enrôlement supprimé.', 'ok'); route(); });
+    }; });
+  }
+};
+
+/* ---------- Suivi des enrôlements (distribution, admin, superviseur) ---------- */
+VIEWS.enrolements = async (el) => {
+  const agents = (await api('cartes.filtres')).agents || [];
+  if (!el.isConnected) return;
+  const debutMois = today().slice(0, 8) + '01';
+  el.innerHTML = `<div class="page-head"><div><h1>Suivi des enrôlements</h1><div class="muted">Personnes enrôlées par les agents, rapprochées automatiquement des cartes produites à chaque import (n° CNI, sinon nom + prénom + date de naissance).</div></div>
+    <div class="btn-row">${S.user.role === 'ADMIN' ? '<button class="btn" id="se-rap">Relancer le rapprochement</button>' : ''}<button class="btn" id="se-exp">Exporter en Excel</button></div></div>
+    <div class="card"><div class="toolbar">
+      <div class="field"><label>Agent</label><select id="se-ag"><option value="">Tous</option>${agents.filter((a) => a.role !== 'TSI').map((a) => `<option value="${esc(a.id)}">${esc(a.nom)}</option>`).join('')}</select></div>
+      <div class="field"><label>Enrôlés du</label><input type="date" id="se-du" value="${debutMois}"></div>
+      <div class="field"><label>au</label><input type="date" id="se-au" value="${today()}"></div>
+      <div class="field"><label>Statut</label><select id="se-st"><option value="">Tous</option>${Object.entries(LIB_ENR).map(([k, [l]]) => `<option value="${k}">${l}</option>`).join('')}</select></div></div>
+      <div id="se-stats"></div>
+      <div class="tabs"><button class="active" data-v="jour">Par jour et par agent</button><button data-v="agent">Par agent</button><button data-v="dossiers">Dossiers</button></div>
+      <div id="se-tbl"></div></div>`;
+  let vue = 'jour', st = null, liste = [];
+  const charger = async () => {
+    $('#se-tbl').innerHTML = loading();
+    const p = { agent_id: $('#se-ag').value, du: $('#se-du').value, au: $('#se-au').value, statut: $('#se-st').value };
+    [st, liste] = await Promise.all([api('enrolements.stats', p), api('enrolements.liste', p)]);
+    if (!el.isConnected) return;
+    $('#se-stats').innerHTML = `<div class="stats">${stat(st.total.enroles, 'Personnes enrôlées')}${stat(st.total.produits, 'Cartes produites', 'vert')}${stat(st.total.reste, 'Reste à produire', 'jaune')}
+      ${stat(st.total.enroles ? Math.round((st.total.produits / st.total.enroles) * 100) : 0, 'Taux de production (%)', 'bleu')}</div>`;
+    afficher();
+  };
+  const afficher = () => {
+    $$('.tabs button', el).forEach((b) => b.classList.toggle('active', b.dataset.v === vue));
+    const t = $('#se-tbl');
+    if (vue === 'jour') dataTable(t, { rows: st.par_jour.map((r, i) => ({ ...r, id: 'j' + i })), searchKeys: ['agent_nom', 'jour'], columns: [
+      { label: 'Jour d\'enrôlement', render: (r) => fmtDate(r.jour) }, { key: 'agent_nom', label: 'Agent' }, { label: 'Enrôlés', render: (r) => nf(r.enroles) },
+      { label: 'Produits', render: (r) => nf(r.produits) }, { label: 'Reste à produire', render: (r) => (r.reste ? `<span class="badge jaune">${nf(r.reste)}</span>` : '0') }] });
+    else if (vue === 'agent') dataTable(t, { rows: st.par_agent.map((r) => ({ ...r, id: r.agent_id })), searchKeys: ['agent_nom'], columns: [
+      { key: 'agent_nom', label: 'Agent' }, { label: 'Enrôlés', render: (r) => nf(r.enroles) }, { label: 'Produits', render: (r) => nf(r.produits) },
+      { label: 'Reste à produire', render: (r) => (r.reste ? `<span class="badge jaune">${nf(r.reste)}</span>` : '0') },
+      { label: 'Plus ancien en attente', render: (r) => (r.plus_ancien_en_attente ? `${fmtDate(r.plus_ancien_en_attente)} <span class="muted small">(${Math.floor((Date.now() - new Date(r.plus_ancien_en_attente)) / 86400000)} j)</span>` : '—') }] });
+    else dataTable(t, { rows: liste, searchKeys: ['numero', 'agent_nom', 'lieu', 'adherent_nom', 'adherent_code'],
+      item: (d) => `<div><b>${esc(d.numero)}</b> · ${esc(TYPES_ENR[d.type][0])}${d.lieu ? ' – ' + esc(d.lieu) : ''}<div class="muted small">${esc(d.agent_nom)} · ${fmtDate(d.date_enrolement)} · ${d.nb_produites || 0}/${d.nb_personnes} produite(s)</div>${badge(LIB_ENR, d.statut)}</div>`,
+      onRowClick: (d) => voirDossier(d), columns: [
+        { key: 'numero', label: 'N°' }, { label: 'Type', render: (d) => esc(TYPES_ENR[d.type][0]) + (d.lieu ? ` <span class="muted small">${esc(d.lieu)}</span>` : '') },
+        { label: 'Adhérent', render: (d) => esc(d.adherent_nom) }, { key: 'agent_nom', label: 'Agent' }, { label: 'Enrôlé le', render: (d) => fmtDate(d.date_enrolement) },
+        { label: 'Personnes', render: (d) => `${d.nb_produites || 0}/${d.nb_personnes} produite(s)` }, { label: 'Statut', render: (d) => badge(LIB_ENR, d.statut) }] });
+  };
+  const voirDossier = (d) => {
+    const m = modal({ title: `${d.numero} · ${TYPES_ENR[d.type][0]}`, wide: true,
+      body: `<p class="muted" style="margin-top:0">${esc(d.agent_nom)} · enrôlé le ${fmtDate(d.date_enrolement, 1)}${d.lieu ? ' · lieu : ' + esc(d.lieu) : ''}${d.type === 'RAJOUT' ? ` · adhérent ${esc(d.adherent_nom)} (${esc(d.adherent_code)})` : ''}</p>
+        ${d.personnes.map(personneLigne).join('')}
+        <h3>Reçu de paiement</h3><div class="enr-recu" data-enr-img="${esc(d.recu_id)}"><span class="muted small">Chargement…</span></div>` });
+    chargerImagesEnr(m.el);
+  };
+  $$('.tabs button', el).forEach((b) => { b.onclick = () => { vue = b.dataset.v; afficher(); }; });
+  ['#se-ag', '#se-du', '#se-au', '#se-st'].forEach((s) => { $(s).onchange = charger; });
+  $('#se-exp').onclick = () => exporterXlsx('enrolements.xlsx', liste.flatMap((d) => d.personnes.map((p) => ({
+    'N° enrôlement': d.numero, Type: TYPES_ENR[d.type][0], Lieu: d.lieu, Agent: d.agent_nom, 'Enrôlé le': fmtDate(d.date_enrolement), 'Adhérent (rajout)': d.adherent_code,
+    Rôle: p.role === 'ADHERENT' ? 'Adhérent' : p.lien, Prénom: p.prenom, Nom: p.nom, Sexe: p.sexe, 'Date de naissance': fmtDate(p.date_naissance), Téléphone: p.telephone, 'N° CNI / extrait': p.nin,
+    Statut: (LIB_PERS[p.statut] || [p.statut])[0], 'Code immatriculation': p.code_immatriculation, 'Produite le': fmtDate(p.date_production) }))), 'Enrôlements');
+  if ($('#se-rap')) $('#se-rap').onclick = (e) => run(e.target, async () => { const r = await api('enrolements.rapprocher'); toast(`${r.rapprochees} personne(s) rapprochée(s) de leur carte.`, 'ok'); charger(); });
+  await charger();
+};
+
+
+
 window.addEventListener('hashchange', () => { if (S.user) route(); });
 start();
