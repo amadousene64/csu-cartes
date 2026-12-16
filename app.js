@@ -56,6 +56,7 @@ async function api(action, payload = {}) {
     if (j.code === 'AUTH' && action !== 'auth.login') { logout(); }
     throw new Error(j.error || 'Erreur inconnue');
   }
+  if (j.v) S.versionServeur = j.v;
   return j.data;
 }
 
@@ -615,7 +616,7 @@ async function route() {
     el.innerHTML = `<div class="alert err">${esc(e.message)}<div style="margin-top:8px"><button class="btn sm" onclick="location.reload()">Recharger la page</button></div>${tech}</div>`;
   }
 }
-const VERSION_APP = '2026-12-04b';
+const VERSION_APP = '2026-12-16';
 
 /* ===================== Vues ===================== */
 const VIEWS = {};
@@ -628,10 +629,18 @@ VIEWS.dashboard = async (el) => {
   const d = await api('tableau.bord');
   if (!el.isConnected) return; // page quittée pendant le chargement
   const u = S.user;
+  // réponse incomplète (déploiement Apps Script pas à jour, rôle inattendu…) : on affiche des zéros plutôt que de planter
+  const incomplet = !d || !d.cartes;
+  const zero = { total: 0, PRODUITE: 0, REMISE_AGENT: 0, REMISE_BENEFICIAIRE: 0, NON_AFFECTEE: 0, EN_ATTENTE: 0, EN_COURS: 0, TRAITEE: 0, a_traiter: 0, retrouves: 0, non_retrouves: 0, non_vues: 0 };
+  d.cartes = d.cartes || { ...zero };
+  if ((d.role === 'AGENT' || d.role === 'TSI') && !d.reclamations) d.reclamations = { ...zero };
+  d.par_agent = d.par_agent || [];
+  if (!d.role) d.role = u.role;
   let html = (!estInstallee() && localStorage.getItem('cmu_install_ferme') !== '1' && window.matchMedia('(max-width: 860px)').matches)
     ? `<div class="install-banner install-btn" id="install-banner"><img src="img/icon-192.png" alt=""><div><b>Installez l'application</b><div class="small">Accès direct depuis l'écran d'accueil, en plein écran.</div></div>
         <button class="btn primary sm" id="install-go">Installer</button><button class="btn ghost sm" id="install-x" aria-label="Fermer">${ic('close', 18)}</button></div>` : '';
   html += `<div class="page-head"><div><h1>Bonjour ${esc(u.nom_complet)}</h1><div class="muted">Situation au ${fmtDate(new Date().toISOString(), 1)}</div></div></div>`;
+  if (incomplet) html += `<div class="alert warn">${ic('clock', 18)} Le serveur n'a pas renvoyé les compteurs de cartes (rôle reçu : « ${esc(d.role || '?')} », version du serveur : ${esc(S.versionServeur || 'ancienne')}). Les chiffres ci-dessous sont à zéro. Prévenez l'administrateur : le déploiement Apps Script est probablement à mettre à jour.</div>`;
   if (d.role === 'AGENT') {
     html += `<div class="btn-row big-actions"><a class="btn primary big-action" href="#/enrolement">${ic('userplus', 22)}<span>Nouvel enrôlement</span></a><a class="btn big-action" href="#/nouvelle-reclamation">${ic('edit', 22)}<span>Nouvelle réclamation</span></a></div>
       ${d.enrolements && d.enrolements.enroles ? `<h2>Mes enrôlements</h2><div class="stats">${stat(d.enrolements.enroles, 'Personnes enrôlées', '', '#/mes-enrolements')}${stat(d.enrolements.produits, 'Cartes produites', 'vert', '#/mes-enrolements')}${stat(d.enrolements.reste, 'Reste à produire', 'jaune', '#/mes-enrolements')}</div>` : ''}
