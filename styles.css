@@ -554,3 +554,6 @@ select.verrou:disabled { -webkit-text-fill-color: var(--gris-700); }
 [data-file-enr][hidden] { display: none; }
 .ocr-etat[hidden] { display: none !important; }
 .choice b { display: block; margin-bottom: 2px; }
+.gr-ecart { margin: 4px 0 6px; font-size: 13px; color: var(--gris-700); }
+.gr-ecart[hidden] { display: none; }
+.gr-ecart select { width: auto; display: inline-block; margin-left: 4px; padding: 4px 8px; }
