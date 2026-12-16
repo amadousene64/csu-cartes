@@ -784,7 +784,8 @@ VIEWS['mes-cartes'] = async (el, param) => {
   renderTabs(); table.setRows(filtre());
   $('#exp').onclick = () => exporterXlsx('mes_cartes.xlsx', table.filtered().map(carteExportRow), 'Mes cartes');
   $('#mgrp').onclick = async () => {
-    const g = await choisirGroupe(cartes.filter((c) => !actif || c.statut === actif), 'Les cartes du groupe sont affichées et cochées : faites la remise en indiquant le responsable.');
+    const declares = await api('enrolements.groupes', {}).catch(() => []);
+    const g = await choisirGroupe(cartes.filter((c) => !actif || c.statut === actif), 'Les cartes du groupe sont affichées et cochées : faites la remise en indiquant le responsable.', declares);
     if (!g) return;
     table.setQuery(''); fdMes.appliquer(g); table.selectAll();
     toast(`${table.filtered().length} carte(s) du groupe affichée(s).`, 'ok');
@@ -849,7 +850,7 @@ function filtreDates(id, onChange, champDefaut = 'date_remise_agent') {
       if (gz) {
         const g = api2.groupe;
         gz.hidden = !g;
-        gz.innerHTML = g ? `${ic('users', 16)}<span>Groupe : <b>${esc(g.adresse || 'toutes adresses')}</b> · ${g.date ? fmtDate(g.date) : ''}${g.saisi_par ? ' · ' + esc(g.saisi_par) : ''} · ${g.ids.size} carte(s)</span><button type="button" class="btn sm" data-fd-sortir>Quitter le groupe</button>` : '';
+        gz.innerHTML = g ? `${ic('users', 16)}<span>Groupe : <b>${esc(g.adresse || 'toutes adresses')}</b> · ${g.debut ? (g.debut === g.fin ? fmtDate(g.debut) : `du ${fmtDate(g.debut)} au ${fmtDate(g.fin)}`) : ''}${g.saisi_par ? ' · ' + esc(g.saisi_par) : ''} · ${g.ids.size} carte(s)</span><button type="button" class="btn sm" data-fd-sortir>Quitter le groupe</button>` : '';
       }
     },
     actif: () => !!(val('du') || val('au') || val('adresse') || api2.groupe),
@@ -937,63 +938,106 @@ function adresseProche(adresse, q) {
  * Regroupe les cartes enregistrées le même jour, à la même adresse, par le même agent d'enrôlement
  * (au moins 2 cartes). Ouvre la liste ; résout avec le groupe choisi ou null.
  */
-function choisirGroupe(rows, aide) {
+/** Écart en jours entre deux dates AAAA-MM-JJ. */
+const ecartJours = (a, b) => Math.round((new Date(b) - new Date(a)) / 86400000);
+/** Découpe des cartes en périodes : une nouvelle période commence quand deux jours d'enregistrement consécutifs sont séparés de plus de « ecart » jours. */
+function periodes(cartes, ecart) {
+  const sansDate = cartes.filter((c) => !c.date_enregistrement);
+  const avec = cartes.filter((c) => c.date_enregistrement).sort((x, y) => x.date_enregistrement.localeCompare(y.date_enregistrement));
+  const out = [];
+  avec.forEach((c) => {
+    const p = out[out.length - 1];
+    if (p && ecartJours(p.fin, c.date_enregistrement) <= ecart) { p.cartes.push(c); p.fin = c.date_enregistrement; }
+    else out.push({ debut: c.date_enregistrement, fin: c.date_enregistrement, cartes: [c] });
+  });
+  if (sansDate.length) out.push({ debut: '', fin: '', cartes: sansDate });
+  return out;
+}
+const libellePeriode = (g) => {
+  if (!g.debut) return 'date d\'enregistrement inconnue';
+  if (g.debut === g.fin) return `le ${fmtDate(g.debut)}`;
+  const jours = {};
+  g.cartes.forEach((c) => { if (c.date_enregistrement) jours[c.date_enregistrement] = (jours[c.date_enregistrement] || 0) + 1; });
+  const j = Object.keys(jours).sort();
+  return `du ${fmtDate(g.debut)} au ${fmtDate(g.fin)} (${j.length} jour(s) : ${j.map((d) => `${fmtDate(d).slice(0, 5)} ×${jours[d]}`).join(', ')})`;
+};
+
+/**
+ * Choix d'un groupe d'enrôlement (sur un ou plusieurs jours). Trois façons de regrouper :
+ *  - « déclarés » : groupes saisis par les agents dans « Nouvel enrôlement » (le plus fiable) ;
+ *  - même agent d'enrôlement + adresse proche, jours rapprochés ;
+ *  - même agent d'enrôlement, toutes adresses, jours rapprochés.
+ * Résout avec le groupe choisi ({ cartes, adresse, debut, fin, saisi_par… }) ou null.
+ */
+function choisirGroupe(rows, aide, declares = []) {
   return new Promise((resolve) => {
-    // 1. même jour d'enregistrement + même agent d'enrôlement
-    const parJour = {};
-    rows.forEach((r) => {
-      const k = `${r.date_enregistrement || ''}|${norm(r.saisi_par)}`;
-      (parJour[k] = parJour[k] || { date: r.date_enregistrement || '', saisi_par: r.saisi_par, cartes: [] }).cartes.push(r);
-    });
-    // 2. à l'intérieur, adresses rapprochées malgré les fautes de saisie
-    const parAdresse = [];
-    Object.values(parJour).forEach((j) => {
-      const amas = [];
-      const freq = {};
-      j.cartes.forEach((c) => { const a = String(c.adresse || '').trim(); if (a) freq[a] = (freq[a] || 0) + 1; });
-      Object.keys(freq).sort((x, y) => freq[y] - freq[x]).forEach((a) => {
-        const g = amas.find((x) => x.variantes.some((v) => adressesSimilaires(v, a)));
-        if (g) g.variantes.push(a); else amas.push({ adresse: a, variantes: [a] });
+    const parId = {}; rows.forEach((r) => { parId[r.id] = r; });
+    const groupesDeclares = (declares || []).map((g) => ({ ...g, adresse: g.lieu, saisi_par: g.agent_nom, variantes: [], declare: true,
+      cartes: (g.carte_ids || []).map((id) => parId[id]).filter(Boolean) })).filter((g) => g.cartes.length);
+    let ecart = 2;
+    const calculer = () => {
+      const parAgent = {};
+      rows.forEach((r) => { const k = norm(r.saisi_par); (parAgent[k] = parAgent[k] || { saisi_par: r.saisi_par, cartes: [] }).cartes.push(r); });
+      const parAdresse = [], parJours = [];
+      Object.values(parAgent).forEach((a) => {
+        periodes(a.cartes, ecart).forEach((p) => { if (p.cartes.length >= 2) parJours.push({ ...p, saisi_par: a.saisi_par, adresse: '', variantes: [] }); });
+        // adresses rapprochées (sur toute la période de l'agent), puis découpage en jours rapprochés
+        const amas = [], freq = {};
+        a.cartes.forEach((c) => { const ad = String(c.adresse || '').trim(); if (ad) freq[ad] = (freq[ad] || 0) + 1; });
+        Object.keys(freq).sort((x, y) => freq[y] - freq[x]).forEach((ad) => {
+          const g = amas.find((x) => x.variantes.some((v) => adressesSimilaires(v, ad)));
+          if (g) g.variantes.push(ad); else amas.push({ adresse: ad, variantes: [ad] });
+        });
+        amas.forEach((g) => {
+          const set = new Set(g.variantes);
+          periodes(a.cartes.filter((c) => set.has(String(c.adresse || '').trim())), ecart).forEach((p) => {
+            if (p.cartes.length < 2) return;
+            const vus = new Set(p.cartes.map((c) => String(c.adresse || '').trim()));
+            parAdresse.push({ ...p, saisi_par: a.saisi_par, adresse: g.adresse, variantes: g.variantes.filter((v) => v !== g.adresse && vus.has(v)) });
+          });
+        });
       });
-      amas.forEach((g) => {
-        const set = new Set(g.variantes);
-        const cartes = j.cartes.filter((c) => set.has(String(c.adresse || '').trim()));
-        if (cartes.length >= 2) parAdresse.push({ date: j.date, saisi_par: j.saisi_par, adresse: g.adresse, variantes: g.variantes.slice(1), cartes });
-      });
-    });
-    const parJourListe = Object.values(parJour).filter((j) => j.cartes.length >= 2).map((j) => ({ ...j, adresse: '', variantes: [] }));
-    const tri = (l) => l.sort((x, y) => y.cartes.length - x.cartes.length || String(y.date).localeCompare(x.date));
-    tri(parAdresse); tri(parJourListe);
-    let mode = 'adresse', fini = false;
+      const tri = (l) => l.sort((x, y) => y.cartes.length - x.cartes.length || String(y.fin).localeCompare(x.fin));
+      return { adresse: tri(parAdresse), jour: tri(parJours) };
+    };
+    let calc = calculer();
+    let mode = groupesDeclares.length ? 'declares' : 'adresse', fini = false;
     const carte = (g, i) => {
       const adrs = [...new Set(g.cartes.map((c) => String(c.adresse || '').trim()).filter(Boolean))];
       return `<button type="button" class="gr" data-i="${i}">
         <span class="gr-n">${g.cartes.length}</span>
         <span class="gr-t"><b>${g.adresse ? esc(g.adresse) : `${adrs.length} adresse(s) : ${esc(adrs.slice(0, 3).join(' · '))}${adrs.length > 3 ? '…' : ''}`}</b>
-        <span class="muted small">Enregistrées le ${g.date ? fmtDate(g.date) : 'date inconnue'}${g.saisi_par ? ` · enrôlées par ${esc(g.saisi_par)}` : ''}</span>
+        <span class="muted small">${g.declare ? `Groupe déclaré à l'enrôlement · du ${fmtDate(g.debut)}${g.fin !== g.debut ? ' au ' + fmtDate(g.fin) : ''} · ${g.adhesions} adhésion(s), ${g.produites}/${g.personnes} carte(s) produite(s)` : 'Enregistrées ' + libellePeriode(g)}${g.saisi_par ? ` · ${g.declare ? 'agent' : 'enrôlées par'} ${esc(g.saisi_par)}` : ''}</span>
         ${g.variantes.length ? `<span class="small gr-var">Variantes de saisie regroupées : ${g.variantes.slice(0, 4).map((v) => `« ${esc(v)} »`).join(', ')}${g.variantes.length > 4 ? '…' : ''}</span>` : ''}
         <span class="small">${g.cartes.slice(0, 4).map((c) => esc(c.nom_complet)).join(', ')}${g.cartes.length > 4 ? '…' : ''}</span></span></button>`;
     };
     const m = modal({
       title: 'Enrôlements de groupe', wide: true,
       body: `<p class="muted small" style="margin-top:0">${esc(aide || '')}</p>
-        <div class="seg" role="tablist"><button type="button" class="on" data-mode="adresse">Même jour, même agent, adresse proche</button><button type="button" data-mode="jour">Même jour et même agent (toutes adresses)</button></div>
+        <div class="seg" role="tablist">${groupesDeclares.length ? '<button type="button" data-mode="declares">Groupes déclarés à l\'enrôlement</button>' : ''}<button type="button" data-mode="adresse">Même agent, adresse proche</button><button type="button" data-mode="jour">Même agent, toutes adresses</button></div>
+        <div class="gr-ecart" id="gr-ecart"><label>Un enrôlement de groupe peut durer plusieurs jours : regrouper les jours séparés de
+          <select id="gr-ec"><option value="0">0 jour (même jour seulement)</option><option value="1">1 jour au plus</option><option value="2" selected>2 jours au plus</option><option value="3">3 jours au plus</option><option value="7">7 jours au plus</option></select></label></div>
         <p class="muted small" id="gr-aide"></p>
         <div class="field"><input type="search" id="gr-q" placeholder="Filtrer par adresse, date, agent ou nom…"></div>
         <div class="gr-liste" id="gr-liste"></div>`,
       foot: '<button class="btn" data-close>Fermer</button>',
     });
-    const liste = () => (mode === 'adresse' ? parAdresse : parJourListe);
+    const liste = () => (mode === 'declares' ? groupesDeclares : calc[mode]);
     const dessiner = () => {
-      $('#gr-aide', m.el).innerHTML = mode === 'adresse'
-        ? 'Les adresses mal saisies sont rapprochées automatiquement (« Qartier Tefes », « TEFESS », « Quartier Tefess Mbour »…). Si une partie du groupe manque, essayez l\'onglet « toutes adresses ».'
-        : 'Toutes les cartes enregistrées le même jour par le même agent d\'enrôlement, quelle que soit l\'adresse saisie : décochez ensuite celles qui ne sont pas du groupe.';
+      $$('.seg button', m.el).forEach((x) => x.classList.toggle('on', x.dataset.mode === mode));
+      $('#gr-ecart', m.el).hidden = mode === 'declares';
+      $('#gr-aide', m.el).innerHTML = mode === 'declares'
+        ? 'Groupes saisis par les agents dans « Nouvel enrôlement » (y compris ceux continués sur plusieurs jours) : seules les cartes <b>déjà produites</b> apparaissent. C\'est le regroupement le plus fiable.'
+        : mode === 'adresse'
+          ? 'Même agent d\'enrôlement, adresses rapprochées malgré les fautes de saisie, jours d\'enregistrement rapprochés. Si une partie du groupe manque, augmentez l\'écart de jours ou essayez « toutes adresses ».'
+          : 'Toutes les cartes du même agent d\'enrôlement sur des jours rapprochés, quelle que soit l\'adresse : décochez ensuite celles qui ne sont pas du groupe.';
       const l = liste();
       $('#gr-liste', m.el).innerHTML = l.length ? l.map(carte).join('') : '<div class="alert info">Aucun groupe d\'au moins 2 cartes.</div>';
       const q = norm($('#gr-q', m.el).value);
       if (q) $$('.gr', m.el).forEach((b) => { b.hidden = !norm(b.textContent).includes(q) && !adresseProche(b.textContent, q); });
     };
-    $$('.seg button', m.el).forEach((b) => { b.onclick = () => { mode = b.dataset.mode; $$('.seg button', m.el).forEach((x) => x.classList.toggle('on', x === b)); dessiner(); }; });
+    $$('.seg button', m.el).forEach((b) => { b.onclick = () => { mode = b.dataset.mode; dessiner(); }; });
+    $('#gr-ec', m.el).onchange = (e) => { ecart = Number(e.target.value); calc = calculer(); dessiner(); };
     $('#gr-q', m.el).oninput = dessiner;
     $('#gr-liste', m.el).addEventListener('click', (e) => { const b = e.target.closest('.gr'); if (!b) return; fini = true; m.close(); resolve(liste()[b.dataset.i]); });
     const obs = new MutationObserver(() => { if (!m.el.isConnected) { obs.disconnect(); if (!fini) { fini = true; resolve(null); } } });
@@ -1290,7 +1334,8 @@ VIEWS.distribution = async (el, param) => {
   // responsable d'un enrôlement de groupe : on retrouve toutes les cartes du groupe en une fois
   $('#dgrp').onclick = async () => {
     if (source !== 'tout') { source = 'tout'; $('#src').value = 'tout'; await charger(); }
-    const g = await choisirGroupe(lignes, 'Choisissez le groupe : ses cartes sont affichées et cochées, puis faites une remise directe en indiquant le responsable.');
+    const declares = await api('enrolements.groupes', {}).catch(() => []);
+    const g = await choisirGroupe(lignes, 'Choisissez le groupe : ses cartes sont affichées et cochées, puis faites une remise directe en indiquant le responsable.', declares);
     if (!g) return;
     table.setQuery(''); fdDist.appliquer(g); table.selectAll();
     toast(`${table.filtered().length} carte(s) du groupe affichée(s) et cochée(s).`, 'ok');
@@ -2829,7 +2874,7 @@ async function synchroniserEnrolements(manuel = false) {
         }
         const idDe = (k) => (k && it.images[k] ? it.images[k].id : '');
         const payload = {
-          client_id: it.client_id, type: it.type, lieu: it.lieu, date_saisie: it.date_saisie,
+          client_id: it.client_id, type: it.type, lieu: it.lieu, groupe_id: it.groupe_id || '', date_saisie: it.date_saisie,
           dossiers: it.dossiers.map((d) => ({ adherent: d.adherent, recu_id: idDe(d.recu), personnes: d.personnes.map((p) => ({ ...p, photo: undefined, photo_id: p.photo_id || idDe(p.photo) })) })),
         };
         if (it.modifier) await api('enrolements.modifier', { id: it.modifier, dossier: payload.dossiers[0] });
@@ -2841,7 +2886,7 @@ async function synchroniserEnrolements(manuel = false) {
       }
     }
   } finally { syncEnr = false; majBadgeFile(); }
-  if (envoyes) toast(`${envoyes} enrôlement(s) envoyé(s) au serveur.`, 'ok');
+  if (envoyes) { toast(`${envoyes} enrôlement(s) envoyé(s) au serveur.`, 'ok'); chargerMesGroupesEnr(); }
   if (erreurs) toast(`${erreurs} enrôlement(s) refusé(s) : corrigez-les dans « Mes enrôlements ».`, 'err');
   if ((envoyes || erreurs) && /^#\/mes-enrolements/.test(location.hash)) route();
   return { envoyes, erreurs };
@@ -2862,6 +2907,15 @@ function prechargerOcr() {
   ['tesseract.js@5.1.1/dist/tesseract.min.js', 'tesseract.js@5.1.1/dist/worker.min.js', 'tesseract.js-core@5.1.1/tesseract-core-simd-lstm.wasm.js',
     'tesseract.js-core@5.1.1/tesseract-core-lstm.wasm.js', '@tesseract.js-data/fra/4.0.0_best_int/fra.traineddata.gz']
     .forEach((u) => fetch(CDN + u, { mode: 'cors' }).catch(() => {}));
+}
+
+/* ---------- Groupes de l'agent (pour continuer un groupe sur plusieurs jours, même hors connexion) ---------- */
+function mesGroupesEnr() {
+  try { const c = JSON.parse(localStorage.getItem('cmu_grp_' + S.user.id) || '[]'); return c.filter((g) => (Date.now() - new Date(g.fin)) / 86400000 <= 60); } catch (e) { return []; }
+}
+async function chargerMesGroupesEnr() {
+  if (!navigator.onLine || !S.user || S.user.role !== 'AGENT') return;
+  try { const g = await api('enrolements.groupes', {}); localStorage.setItem('cmu_grp_' + S.user.id, JSON.stringify(g.map((x) => ({ id: x.id, lieu: x.lieu, debut: x.debut, fin: x.fin, adhesions: x.adhesions })))); } catch (e) { /* hors connexion */ }
 }
 
 /* ---------- Saisie ---------- */
@@ -2891,6 +2945,9 @@ VIEWS.enrolement = async (el, param) => {
   }
   if (!el.isConnected) return;
   prechargerOcr();
+  // groupes de l'agent (« continuer un groupe ») : on attend au plus 4 s, sinon on garde la liste en mémoire
+  await Promise.race([chargerMesGroupesEnr(), new Promise((r) => setTimeout(r, 4000))]);
+  if (!el.isConnected) return;
   const titre = modifier ? 'Modifier l\'enrôlement' : fileId ? 'Reprendre l\'enrôlement' : 'Nouvel enrôlement';
   el.innerHTML = `<div class="page-head"><div><h1>${titre}</h1><div class="muted">Saisie de suivi : l'enrôlement officiel se fait toujours sur la plateforme habituelle. ${navigator.onLine ? '' : '<b>Hors connexion</b> : l\'enrôlement sera envoyé automatiquement au retour du réseau.'}</div></div>
     <a class="btn" href="#/mes-enrolements">${ic('list', 18)}<span>Mes enrôlements</span> <span class="badge jaune" data-file-enr hidden></span></a></div>
@@ -2939,7 +2996,12 @@ VIEWS.enrolement = async (el, param) => {
     $$('.choice', el).forEach((c) => c.classList.toggle('active', c.dataset.type === type));
     const dossiers = initial ? initial.dossiers : [{}];
     $('#enr-form').innerHTML = `<form id="ef" class="form-etapes" novalidate>
-      ${type === 'GROUPE' ? `<div class="card"><h2>Groupe</h2><div class="field"><label>Lieu de l'enrôlement <span class="req">*</span></label><input type="text" name="lieu" value="${esc((initial && initial.lieu) || '')}" placeholder="ex. Quartier Tefess, Mbour" style="text-transform:uppercase"></div></div>` : ''}
+      ${type === 'GROUPE' ? `<div class="card"><h2>Groupe</h2>
+        ${modifier ? `<p class="muted">Groupe : <b>${esc((initial && initial.lieu) || '')}</b></p>` : `<div class="seg" id="grp-mode"><button type="button" class="${initial && initial.groupe_id ? '' : 'on'}" data-gm="nouveau">Nouveau groupe</button><button type="button" class="${initial && initial.groupe_id ? 'on' : ''}" data-gm="continuer">Continuer un groupe déjà commencé</button></div>
+        <div id="grp-nouveau" ${initial && initial.groupe_id ? 'hidden' : ''}><div class="field"><label>Lieu de l'enrôlement <span class="req">*</span></label><input type="text" name="lieu" value="${esc((initial && !initial.groupe_id && initial.lieu) || '')}" placeholder="ex. Quartier Tefess, Mbour" style="text-transform:uppercase"></div></div>
+        <div id="grp-continuer" ${initial && initial.groupe_id ? '' : 'hidden'}><p class="muted small" style="margin-top:0">Un enrôlement de groupe sur plusieurs jours : ajoutez les adhésions du jour au groupe ouvert les jours précédents. Les cartes du groupe seront retrouvées ensemble au moment du retrait.</p>
+          <div class="field"><label>Groupe <span class="req">*</span></label><select name="groupe_id"><option value="">—</option>${mesGroupesEnr().map((g) => `<option value="${esc(g.id)}" ${initial && initial.groupe_id === g.id ? 'selected' : ''}>${esc(g.lieu)} – du ${fmtDate(g.debut)}${g.fin !== g.debut ? ' au ' + fmtDate(g.fin) : ''} · ${g.adhesions} adhésion(s)</option>`).join('')}</select></div>
+          ${mesGroupesEnr().length ? '' : '<div class="alert info small">Aucun groupe ouvert ces 60 derniers jours (ou liste pas encore chargée : connectez-vous une fois au réseau).</div>'}</div>`}</div>` : ''}
       <div id="dossiers">${dossiers.map((d, i) => dossierHtml(i, d)).join('')}</div>
       ${type === 'GROUPE' && !modifier ? `<button type="button" class="btn add-b" id="add-dos" style="margin-bottom:16px">${ic('plus', 18)}<span>Ajouter une adhésion au groupe</span></button>` : ''}
       <div class="card"><div id="ef-err"></div><div class="btn-row"><button type="submit" class="btn primary big-action" id="ef-ok">${ic('check', 20)}<span>${modifier ? 'Enregistrer les modifications' : 'Valider l\'enrôlement'}</span></button>
@@ -3061,13 +3123,22 @@ VIEWS.enrolement = async (el, param) => {
       if (e.target.closest('#ef-suppr')) { if (await confirmer('Supprimer cet enrôlement non envoyé ? Les informations saisies seront perdues.')) { await FileEnr.del(fileId); majBadgeFile(); location.hash = '#/mes-enrolements'; } }
     });
     f.onsubmit = async (e) => { e.preventDefault(); await valider(); };
+    $$('#grp-mode button', el).forEach((b) => { b.onclick = () => {
+      $$('#grp-mode button', el).forEach((x) => x.classList.toggle('on', x === b));
+      $('#grp-nouveau', el).hidden = b.dataset.gm !== 'nouveau'; $('#grp-continuer', el).hidden = b.dataset.gm !== 'continuer';
+    }; });
   }
 
   /* ----- lecture du formulaire + contrôles ----- */
   function lire() {
     const err = [];
-    const it = { client_id: fileId || nouvelIdClient(), agent_id: S.user.id, type, lieu: ($('#ef [name=lieu]') || {}).value || '', date_saisie: new Date().toISOString(), modifier, images: {}, dossiers: [] };
-    if (type === 'GROUPE' && !it.lieu.trim()) err.push('Indiquez le lieu de l\'enrôlement du groupe.');
+    const continuer = type === 'GROUPE' && !modifier && $('#grp-mode .on') && $('#grp-mode .on').dataset.gm === 'continuer';
+    const gid = continuer ? ($('#ef [name=groupe_id]') || {}).value || '' : '';
+    const gChoisi = mesGroupesEnr().find((g) => g.id === gid);
+    const it = { client_id: fileId || nouvelIdClient(), agent_id: S.user.id, type, groupe_id: gid, lieu: continuer ? (gChoisi ? gChoisi.lieu : '') : (($('#ef [name=lieu]') || {}).value || ''),
+      date_saisie: new Date().toISOString(), modifier, images: {}, dossiers: [] };
+    if (type === 'GROUPE' && !modifier && continuer && !gid) err.push('Choisissez le groupe à continuer.');
+    if (type === 'GROUPE' && !modifier && !continuer && !it.lieu.trim()) err.push('Indiquez le lieu de l\'enrôlement du groupe.');
     $$('.enr-dossier', el).forEach((dEl, di) => {
       const dk = dEl.dataset.dos, nomD = type === 'GROUPE' ? `Adhésion ${di + 1} – ` : '';
       const d = { personnes: [] };
