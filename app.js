@@ -336,19 +336,62 @@ function sectionPhotos(conteneur) {
       const photos = await lireFichiersPhotos([...input.files]);
       input.value = '';
       if (!photos.length) { res.innerHTML = '<div class="alert warn">Aucune image trouvée (formats acceptés : JPG, PNG, WEBP, ou un ZIP qui en contient).</div>'; return; }
-      let associees = 0; const sans = [], deja = [];
-      for (let i = 0; i < photos.length; i += 10) {
-        res.innerHTML = `<div class="muted">Envoi des photos ${Math.min(i + 10, photos.length)} / ${photos.length}…</div><div class="progress"><div style="width:${Math.round((i / photos.length) * 100)}%"></div></div>`;
-        const lot = [];
-        for (const p of photos.slice(i, i + 10)) {
-          try { const c = await compresserImage(p.blob, 320, 0.78); lot.push({ nom: p.nom, base64: c.base64, mime: 'image/jpeg' }); }
-          catch (e) { sans.push(p.nom + ' (image illisible)'); }
+      const remplacer = $('#ph-rempl').checked;
+      const t0 = Date.now();
+      // 1. tri AVANT l'envoi : photos sans carte importée et cartes ayant déjà une photo → rien à envoyer
+      res.innerHTML = loading('Vérification des codes…');
+      const e = await api('cartes.etatPhotos', { codes: true });
+      const avec = new Set(e.codes_avec), sansPh = new Set(e.codes_sans);
+      const cle = (nom) => norm(nom.replace(/\.[a-z0-9]{2,5}$/i, '')).toUpperCase().replace(/\s+/g, '');
+      const cleServeur = (k) => String(k).toUpperCase().replace(/\s+/g, '');
+      const connus = new Set([...avec, ...sansPh].map(cleServeur)), dejaSet = new Set([...avec].map(cleServeur));
+      const sans = [], deja = [];
+      const vus = new Set();
+      const aEnvoyer = photos.filter((p) => {
+        const k = cle(p.nom);
+        if (vus.has(k)) return false; vus.add(k); // même code en double : une seule photo
+        if (!connus.has(k)) { sans.push(p.nom); return false; }
+        if (dejaSet.has(k) && !remplacer) { deja.push(p.nom); return false; }
+        return true;
+      });
+      // 2. compression et envoi en parallèle (4 envois simultanés de 20 photos), sans attendre la fin de chaque lot
+      const LOT = 20, PARALLELE = 4;
+      const liens = [];
+      let faits = 0, associees = 0;
+      const prog = () => {
+        const pct = aEnvoyer.length ? Math.round((faits / aEnvoyer.length) * 100) : 100;
+        const sec = (Date.now() - t0) / 1000, reste = faits ? Math.round((sec / faits) * (aEnvoyer.length - faits)) : 0;
+        res.innerHTML = `<div class="muted">Envoi des photos : ${nf(faits)} / ${nf(aEnvoyer.length)}${faits && reste > 5 ? ` · encore ≈ ${reste > 90 ? Math.round(reste / 60) + ' min' : reste + ' s'}` : ''}</div>
+          <div class="progress"><div style="width:${pct}%"></div></div>${sans.length || deja.length ? `<div class="muted small" style="margin-top:6px">${nf(sans.length)} sans carte, ${nf(deja.length)} déjà avec photo : non envoyées.</div>` : ''}`;
+      };
+      const lots = [];
+      for (let i = 0; i < aEnvoyer.length; i += LOT) lots.push(aEnvoyer.slice(i, i + LOT));
+      let suivant = 0;
+      const associer = async (forcer) => {
+        if (!liens.length || (!forcer && liens.length < 200)) return;
+        const paquet = liens.splice(0, liens.length);
+        const r = await api('cartes.associerPhotos', { liens: paquet, remplacer });
+        associees += r.associees; deja.push(...r.deja_photo);
+      };
+      const travailleur = async () => {
+        while (suivant < lots.length) {
+          const lot = lots[suivant++];
+          const enc = await Promise.all(lot.map(async (p) => {
+            try { const c = await compresserImage(p.blob, 320, 0.78); return { nom: p.nom, base64: c.base64 }; }
+            catch (err) { sans.push(p.nom + ' (image illisible)'); return null; }
+          }));
+          const r = await api('cartes.televerserPhotos', { photos: enc.filter(Boolean) });
+          liens.push(...r.liens); sans.push(...r.sans_carte);
+          faits += lot.length; prog();
+          await associer(false);
         }
-        const r = await api('cartes.importerPhotos', { photos: lot, remplacer: $('#ph-rempl').checked });
-        associees += r.associees; sans.push(...r.sans_carte); deja.push(...r.deja_photo);
-      }
+      };
+      prog();
+      await Promise.all(Array.from({ length: Math.min(PARALLELE, lots.length) }, travailleur));
+      await associer(true);
+      const duree = Math.round((Date.now() - t0) / 1000);
       Object.keys(S.photos).forEach((k) => { if (!S.photos[k]) delete S.photos[k]; });
-      res.innerHTML = `<div class="alert ok"><b>${nf(associees)}</b> photo(s) associée(s) à leur carte.</div>
+      res.innerHTML = `<div class="alert ok"><b>${nf(associees)}</b> photo(s) associée(s) à leur carte${duree >= 2 ? ` en ${duree < 90 ? duree + ' s' : Math.round(duree / 60) + ' min'}` : ''}.</div>
         ${deja.length ? `<div class="alert info small">${nf(deja.length)} carte(s) avaient déjà une photo (non remplacée). Cochez « Remplacer » pour les mettre à jour.</div>` : ''}
         ${sans.length ? `<div class="alert warn small"><b>${nf(sans.length)}</b> photo(s) sans carte correspondante : ${sans.slice(0, 15).map(esc).join(', ')}${sans.length > 15 ? '…' : ''}.<br>Le nom du fichier doit être le code d'immatriculation, et la carte doit déjà être importée.</div>` : ''}`;
       etat();
