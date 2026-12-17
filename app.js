@@ -493,7 +493,7 @@ const ic = (name, size = 22) => `<svg class="ic" viewBox="0 0 24 24" width="${si
 
 /* [route, libellé, icône, libellé court (barre du bas sur téléphone)] */
 const MENUS = {
-  AGENT: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['enrolement', 'Nouvel enrôlement', 'userplus', 'Enrôler'], ['mes-enrolements', 'Mes enrôlements', 'list', 'Enrôlements'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'],
+  AGENT: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['enrolement', 'Nouvel enrôlement', 'userplus', 'Enrôler'], ['mes-enrolements', 'Mes enrôlements', 'list', 'Enrôlements'], ['mes-groupes', 'Mes enrôlements de groupe', 'users', 'Groupes'], ['mes-cartes', 'Mes cartes', 'card', 'Cartes'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['inconnues', 'Cartes « Inconnu »', 'search', 'Inconnu'],
     ['nouvelle-reclamation', 'Nouvelle réclamation', 'edit', 'Réclamer'], ['mes-reclamations', 'Mes réclamations', 'inbox', 'Suivi'],
     ['decharges', 'Décharges', 'file', 'Décharges']],
   DISTRIBUTION: [['dashboard', 'Tableau de bord', 'home', 'Accueil'], ['distribution', 'Distribution des cartes', 'box', 'Distribution'], ['enrolements', 'Suivi des enrôlements', 'userplus', 'Enrôlements'], ['recherche', 'Rechercher un bénéficiaire', 'find', 'Rechercher'], ['decharges', 'Décharges', 'file', 'Décharges']],
@@ -643,6 +643,7 @@ VIEWS.dashboard = async (el) => {
   if (incomplet) html += `<div class="alert warn">${ic('clock', 18)} Le serveur n'a pas renvoyé les compteurs de cartes (rôle reçu : « ${esc(d.role || '?')} », version du serveur : ${esc(S.versionServeur || 'ancienne')}). Les chiffres ci-dessous sont à zéro. Prévenez l'administrateur : le déploiement Apps Script est probablement à mettre à jour.</div>`;
   if (d.role === 'AGENT') {
     html += `<div class="btn-row big-actions"><a class="btn primary big-action" href="#/enrolement">${ic('userplus', 22)}<span>Nouvel enrôlement</span></a><a class="btn big-action" href="#/nouvelle-reclamation">${ic('edit', 22)}<span>Nouvelle réclamation</span></a></div>
+      ${d.groupes ? `<h2>Mes enrôlements de groupe</h2><div class="stats">${stat(d.groupes.groupes, 'Groupes', '', '#/mes-groupes')}${stat(d.groupes.cartes, 'Cartes produites', '', '#/mes-groupes')}${stat(d.groupes.remises, 'Remises au groupe', 'vert', '#/mes-groupes')}${stat(d.groupes.cartes - d.groupes.remises, 'Pas encore remises', 'orange', '#/mes-groupes')}</div>` : ''}
       ${d.enrolements && d.enrolements.enroles ? `<h2>Mes enrôlements</h2><div class="stats">${stat(d.enrolements.enroles, 'Personnes enrôlées', '', '#/mes-enrolements')}${stat(d.enrolements.produits, 'Cartes produites', 'vert', '#/mes-enrolements')}${stat(d.enrolements.reste, 'Reste à produire', 'jaune', '#/mes-enrolements')}</div>` : ''}
       ${d.cartes_dormantes ? `<div class="alert warn">${ic('clock', 18)} <b>${nf(d.cartes_dormantes)}</b> carte(s) reçue(s) depuis plus de ${d.relance_jours} jours ne sont pas encore remises. <a href="#/mes-cartes/REMISE_AGENT">Les voir</a></div>` : ''}
       <h2>Mes cartes</h2><div class="stats">
@@ -1010,20 +1011,29 @@ function choisirGroupe(rows, aide, declares = []) {
       return { adresse: tri(parAdresse), jour: tri(parJours) };
     };
     let calc = calculer();
-    let mode = groupesDeclares.length ? 'declares' : 'adresse', fini = false;
+    // groupes importés (une feuille Excel = un groupe) : le regroupement est donné par le fichier
+    const imp = {};
+    rows.forEach((r) => { if (r.groupe_enrolement) (imp[r.groupe_enrolement] = imp[r.groupe_enrolement] || []).push(r); });
+    const groupesImportes = Object.entries(imp).map(([nom, cartes]) => {
+      const dates = cartes.map((c) => c.date_enregistrement).filter(Boolean).sort();
+      const agents = [...new Set(cartes.map((c) => (c.enrole_par_id ? c.enrole_par_nom : '')).filter(Boolean))];
+      return { adresse: nom, cartes, variantes: [], importe: true, debut: dates[0] || '', fin: dates[dates.length - 1] || '', agents,
+        regionales: cartes.filter((c) => c.saisie_regionale === 'OUI').length, saisi_par: agents.join(', ') };
+    }).sort((a, b) => b.cartes.length - a.cartes.length);
+    let mode = groupesImportes.length ? 'importes' : groupesDeclares.length ? 'declares' : 'adresse', fini = false;
     const carte = (g, i) => {
       const adrs = [...new Set(g.cartes.map((c) => String(c.adresse || '').trim()).filter(Boolean))];
       return `<button type="button" class="gr" data-i="${i}">
         <span class="gr-n">${g.cartes.length}</span>
         <span class="gr-t"><b>${g.adresse ? esc(g.adresse) : `${adrs.length} adresse(s) : ${esc(adrs.slice(0, 3).join(' · '))}${adrs.length > 3 ? '…' : ''}`}</b>
-        <span class="muted small">${g.declare ? `Groupe déclaré à l'enrôlement · du ${fmtDate(g.debut)}${g.fin !== g.debut ? ' au ' + fmtDate(g.fin) : ''} · ${g.adhesions} adhésion(s), ${g.produites}/${g.personnes} carte(s) produite(s)` : 'Enregistrées ' + libellePeriode(g)}${g.saisi_par ? ` · ${g.declare ? 'agent' : 'enrôlées par'} ${esc(g.saisi_par)}` : ''}</span>
+        <span class="muted small">${g.importe ? `Enrôlement de groupe importé${g.debut ? ` · enregistré ${g.debut === g.fin ? 'le ' + fmtDate(g.debut) : `du ${fmtDate(g.debut)} au ${fmtDate(g.fin)}`}` : ''} · ${g.agents.length ? `agents : ${esc(g.agents.join(', '))}` : 'aucun agent'}${g.regionales ? ` · ${g.regionales} saisie(s) du Service Régional` : ''}` : g.declare ? `Groupe déclaré à l'enrôlement · du ${fmtDate(g.debut)}${g.fin !== g.debut ? ' au ' + fmtDate(g.fin) : ''} · ${g.adhesions} adhésion(s), ${g.produites}/${g.personnes} carte(s) produite(s)` : 'Enregistrées ' + libellePeriode(g)}${g.saisi_par && !g.importe ? ` · ${g.declare ? 'agent' : 'enrôlées par'} ${esc(g.saisi_par)}` : ''}</span>
         ${g.variantes.length ? `<span class="small gr-var">Variantes de saisie regroupées : ${g.variantes.slice(0, 4).map((v) => `« ${esc(v)} »`).join(', ')}${g.variantes.length > 4 ? '…' : ''}</span>` : ''}
         <span class="small">${g.cartes.slice(0, 4).map((c) => esc(c.nom_complet)).join(', ')}${g.cartes.length > 4 ? '…' : ''}</span></span></button>`;
     };
     const m = modal({
       title: 'Enrôlements de groupe', wide: true,
       body: `<p class="muted small" style="margin-top:0">${esc(aide || '')}</p>
-        <div class="seg" role="tablist">${groupesDeclares.length ? '<button type="button" data-mode="declares">Groupes déclarés à l\'enrôlement</button>' : ''}<button type="button" data-mode="adresse">Même agent, adresse proche</button><button type="button" data-mode="jour">Même agent, toutes adresses</button></div>
+        <div class="seg" role="tablist">${groupesImportes.length ? '<button type="button" data-mode="importes">Groupes importés</button>' : ''}${groupesDeclares.length ? '<button type="button" data-mode="declares">Groupes déclarés à l\'enrôlement</button>' : ''}<button type="button" data-mode="adresse">Même agent, adresse proche</button><button type="button" data-mode="jour">Même agent, toutes adresses</button></div>
         <div class="gr-ecart" id="gr-ecart"><label>Un enrôlement de groupe peut durer plusieurs jours : regrouper les jours séparés de
           <select id="gr-ec"><option value="0">0 jour (même jour seulement)</option><option value="1">1 jour au plus</option><option value="2" selected>2 jours au plus</option><option value="3">3 jours au plus</option><option value="7">7 jours au plus</option></select></label></div>
         <p class="muted small" id="gr-aide"></p>
@@ -1031,11 +1041,13 @@ function choisirGroupe(rows, aide, declares = []) {
         <div class="gr-liste" id="gr-liste"></div>`,
       foot: '<button class="btn" data-close>Fermer</button>',
     });
-    const liste = () => (mode === 'declares' ? groupesDeclares : calc[mode]);
+    const liste = () => (mode === 'importes' ? groupesImportes : mode === 'declares' ? groupesDeclares : calc[mode]);
     const dessiner = () => {
       $$('.seg button', m.el).forEach((x) => x.classList.toggle('on', x.dataset.mode === mode));
-      $('#gr-ecart', m.el).hidden = mode === 'declares';
-      $('#gr-aide', m.el).innerHTML = mode === 'declares'
+      $('#gr-ecart', m.el).hidden = mode === 'declares' || mode === 'importes';
+      $('#gr-aide', m.el).innerHTML = mode === 'importes'
+        ? 'Groupes importés par l\'administrateur (une feuille Excel = un groupe). Les agents qui ont enrôlé ces bénéficiaires seront prévenus de la remise.'
+        : mode === 'declares'
         ? 'Groupes saisis par les agents dans « Nouvel enrôlement » (y compris ceux continués sur plusieurs jours) : seules les cartes <b>déjà produites</b> apparaissent. C\'est le regroupement le plus fiable.'
         : mode === 'adresse'
           ? 'Même agent d\'enrôlement, adresses rapprochées malgré les fautes de saisie, jours d\'enregistrement rapprochés. Si une partie du groupe manque, augmentez l\'écart de jours ou essayez « toutes adresses ».'
@@ -1295,6 +1307,7 @@ VIEWS.distribution = async (el, param) => {
       <div class="field grow"><label>Agent / feuille</label><select id="src">
         ${opt('tout', '🔎 Toutes les cartes (rechercher un bénéficiaire)')}
         <optgroup label="Agents">${f.agents.map((a) => opt('agent:' + a.id, `${a.nom}${a.role === 'TSI' ? ' (TSI)' : ''} — ${a.PRODUITE || 0} à remettre${a.actif !== 'OUI' ? ' (inactif)' : ''}`)).join('')}</optgroup>
+        ${(f.groupes || []).length ? `<optgroup label="Enrôlements de groupe importés">${f.groupes.map((g) => opt('groupe:' + g.nom, `${g.nom} — ${g.PRODUITE || 0} à remettre / ${g.total}`)).join('')}</optgroup>` : ''}
         ${f.feuilles_non_rattachees.length ? `<optgroup label="Feuilles sans agent correspondant">${f.feuilles_non_rattachees.map((x) => opt('feuille:' + x.nom, `${x.nom} (${x.total})`)).join('')}</optgroup>` : ''}
         <optgroup label="Inconnu">${opt('inconnues', `Inconnu – non identifiées (${f.inconnues_libres})`)}</optgroup></select></div>
       <div class="field"><label>Statut</label><select id="st">
@@ -1306,7 +1319,7 @@ VIEWS.distribution = async (el, param) => {
   const cols = [
     { label: '', render: (r) => vignette(r, 'sm') },
     { key: 'numero_carte', label: 'N° carte', optionnel: true }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'qualite', label: 'Qualité' }, { key: 'commune', label: 'Commune' },
-    { label: 'Origine', render: (r) => (r.inconnu === 'OUI' ? `<span class="badge jaune">Inconnu</span>${r.attribue_par ? ` <span class="small muted">${r.attribue_par.startsWith('Réclamation') ? esc(r.attribue_par) : 'identifiée par ' + esc(r.attribue_par)}</span>` : ''}` : esc(r.agent_feuille)) },
+    { label: 'Origine', render: (r) => (r.groupe_enrolement ? `<span class="badge bleu">Groupe</span> ${esc(r.groupe_enrolement)}<div class="small muted">${r.enrole_par_id ? 'enrôlé par ' + esc(r.enrole_par_nom) : r.saisie_regionale === 'OUI' ? 'Service Régional' : 'saisie non reconnue : ' + esc(r.enrole_par_nom || '—')}</div>` : r.inconnu === 'OUI' ? `<span class="badge jaune">Inconnu</span>${r.attribue_par ? ` <span class="small muted">${r.attribue_par.startsWith('Réclamation') ? esc(r.attribue_par) : 'identifiée par ' + esc(r.attribue_par)}</span>` : ''}` : esc(r.agent_feuille)) },
     { label: 'Agent', render: (r) => esc(r.agent_nom || '—') },
     { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) + (r.remise_directe === 'OUI' ? ' <span class="badge vert">Remise directe</span>' : '') },
     { label: 'Remise agent', render: (r) => (r.remise_directe === 'OUI' ? '' : fmtDate(r.date_remise_agent)) },
@@ -1329,10 +1342,13 @@ VIEWS.distribution = async (el, param) => {
     const p = { statut };
     if (source.startsWith('agent:')) p.agent_id = source.slice(6);
     else if (source.startsWith('feuille:')) p.feuille = source.slice(8);
+    else if (source.startsWith('groupe:')) p.groupe = source.slice(7);
     else if (source === 'tout') p.tout = true;
     else p.inconnues_libres = true;
     if (!$('#info')) return; // l'utilisateur a quitté la page
-    $('#info').innerHTML = source.startsWith('feuille:') ? '<div class="alert warn">Aucun agent ne correspond à cette feuille. Indiquez ce nom dans le champ « Nom de la feuille Excel » de l\'agent (menu Utilisateurs), ou choisissez l\'agent au moment de la remise.</div>'
+    const gi = source.startsWith('groupe:') ? (f.groupes || []).find((g) => g.nom === source.slice(7)) : null;
+    $('#info').innerHTML = gi ? `<div class="alert info">Enrôlement de groupe « <b>${esc(gi.nom)}</b> » : ${Object.keys(gi.agents).length ? `enrôlé par ${Object.entries(gi.agents).map(([k, v]) => `${esc(k)} (${v})`).join(', ')}` : 'aucun agent'}${gi.regionales ? `, ${gi.regionales} saisie(s) du Service Régional` : ''}${gi.non_reconnues ? `, ${gi.non_reconnues} saisie(s) non reconnue(s)` : ''}. Cochez les cartes et faites une <b>remise directe</b> au responsable du groupe : les agents seront prévenus.</div>`
+      : source.startsWith('feuille:') ? '<div class="alert warn">Aucun agent ne correspond à cette feuille. Indiquez ce nom dans le champ « Nom de la feuille Excel » de l\'agent (menu Utilisateurs), ou choisissez l\'agent au moment de la remise.</div>'
       : source === 'inconnues' ? '<div class="alert info">Ces cartes attendent qu\'un agent les identifie depuis son espace « Cartes Inconnu ». Si le bénéficiaire se présente lui-même au Service Régional, faites une remise directe.</div>'
       : source === 'tout' ? '<div class="alert info">Tapez le nom, le n° de carte, le code d\'immatriculation ou le téléphone du bénéficiaire dans la recherche, cochez sa carte puis « Remise directe au bénéficiaire ».</div>' : '';
     const rows = await api('cartes.liste', p);
@@ -1432,6 +1448,13 @@ VIEWS.import = async (el) => {
   agents.forEach((a) => { if (a.nom_feuille) idx[norm(a.nom_feuille)] = a; });
   agents.forEach((a) => { if (!idx[norm(a.nom_complet)]) idx[norm(a.nom_complet)] = a; if (tel9(a.telephone)) parTel[tel9(a.telephone)] = a; });
   const listeInconnu = (param.feuilles_inconnu || []).map(norm);
+  // enrôlements de groupe : agent retrouvé par « Saisie par Prénom / Nom » (mots dans n'importe quel ordre) ou par le téléphone
+  const cleNom = (s) => norm(s).split(' ').filter(Boolean).sort().join(' ');
+  const regionales = new Set((param.saisies_regionales || []).map(cleNom));
+  const parNomSaisie = {};
+  users.filter((u) => u.role === 'AGENT' || u.role === 'TSI').forEach((u) => { [u.nom_complet, u.nom_feuille].forEach((n) => { const k = cleNom(n); if (k && !parNomSaisie[k]) parNomSaisie[k] = u; }); });
+  const colSaisie = (cols, cle) => cols.find((c) => norm(c) === cle);
+  let mode = 'AGENT';
   const estInconnu = (nom) => norm(nom).startsWith('inconnu') || listeInconnu.includes(norm(nom));
   // colonnes utiles reconnues (même logique que le serveur)
   const CLES = { 'Code immatriculation': ['code immatriculation', 'codeimmatriculation', 'code d immatriculation', 'immatriculation', 'matricule'],
@@ -1442,14 +1465,38 @@ VIEWS.import = async (el) => {
   const colStatut = (cols) => cols.find((c) => ['statut carte', 'statut de la carte'].includes(norm(c)));
   let fichier = null; let feuilles = [];
   el.innerHTML = `<div class="page-head"><div><h1>Importer une production</h1>
-    <div class="muted">Fichier Excel avec <b>une feuille par agent</b> (le nom de la feuille = nom de l'agent). Les feuilles cochées « Inconnu » sont visibles par tous les agents.</div></div></div>
-    <div class="card"><div class="toolbar">
+    <div class="muted" id="imp-aide"></div></div></div>
+    <div class="card"><div class="seg" id="imp-mode" style="margin-bottom:12px"><button type="button" data-m="AGENT" class="on">Production par agent</button><button type="button" data-m="GROUPE">Enrôlements de groupe</button></div>
+      <div class="toolbar">
       <div class="field grow"><label>Fichier Excel (.xlsx, .xls)</label><input type="file" id="file" accept=".xlsx,.xls,.csv"></div>
       <div class="field" style="min-width:140px"><label>Ligne des en-têtes</label><input type="text" id="hdr" value="1" inputmode="numeric"></div></div>
-      ${param.feuilles_inconnu && param.feuilles_inconnu.length ? `<div class="muted small" style="margin-bottom:8px">Rattachées à « Inconnu » par défaut : ${param.feuilles_inconnu.map((f) => '<b>' + esc(f) + '</b>').join(', ')} et toute feuille dont le nom commence par « Inconnu ».</div>` : ''}
+      ${param.feuilles_inconnu && param.feuilles_inconnu.length ? `<div class="muted small" id="imp-inc" style="margin-bottom:8px">Rattachées à « Inconnu » par défaut : ${param.feuilles_inconnu.map((f) => '<b>' + esc(f) + '</b>').join(', ')} et toute feuille dont le nom commence par « Inconnu ».</div>` : ''}
       <div id="preview"></div></div><div id="result"></div><div id="photos"></div>`;
   sectionPhotos($('#photos'));
+  const aideMode = () => {
+    if ($('#imp-inc')) $('#imp-inc').hidden = mode === 'GROUPE';
+    $('#imp-aide').innerHTML = mode === 'GROUPE'
+      ? `Fichier Excel avec <b>une feuille par enrôlement de groupe</b> (le nom de la feuille = nom du groupe). Chaque bénéficiaire est rattaché à l'agent qui l'a enrôlé grâce aux colonnes <b>« Saisie par Prénom »</b> et <b>« Saisie par Nom »</b> (ou « Saisie par Tél »). Les saisies du Service Régional${(param.saisies_regionales || []).length ? ` (${param.saisies_regionales.map(esc).join(', ')})` : ''} ou vides sont des importations directes. Les cartes restent à la distribution et seront remises au responsable du groupe ; les agents sont prévenus quand leurs bénéficiaires les reçoivent.`
+      : 'Fichier Excel avec <b>une feuille par agent</b> (le nom de la feuille = nom de l\'agent). Les feuilles cochées « Inconnu » sont visibles par tous les agents.';
+  };
+  aideMode();
+  $$('#imp-mode button').forEach((b) => { b.onclick = () => { mode = b.dataset.m; $$('#imp-mode button').forEach((x) => x.classList.toggle('on', x === b)); aideMode(); if (feuilles.length) { feuilles.forEach(rattacher); afficher(); } }; });
+  const analyserGroupe = (f) => {
+    const cp = colSaisie(f.colonnes, 'saisie par prenom'), cn = colSaisie(f.colonnes, 'saisie par nom');
+    const g = { agents: {}, regionales: 0, non_reconnus: {} };
+    f.lignes.forEach((l) => {
+      const texte = `${cp ? l[cp] : ''} ${cn ? l[cn] : ''}`.trim(); const k = cleNom(texte);
+      const u = k && !regionales.has(k) ? (parNomSaisie[k] || (f.colTel && parTel[tel9(l[f.colTel])])) : null;
+      if (!k || regionales.has(k)) g.regionales++;
+      else if (u) g.agents[u.nom_complet] = (g.agents[u.nom_complet] || 0) + 1;
+      else g.non_reconnus[texte] = (g.non_reconnus[texte] || 0) + 1;
+    });
+    g.sansColonnes = !cp && !cn;
+    return g;
+  };
   const rattacher = (f) => {
+    if (mode === 'GROUPE') { f.agent = null; f.parTel = false; f.inconnu = false; f.grp = analyserGroupe(f); return; }
+    f.inconnu = f.inconnuChoisi !== undefined ? f.inconnuChoisi : estInconnu(f.nom);
     if (f.inconnu) { f.agent = null; f.parTel = false; return; }
     f.agent = idx[norm(f.nom)] || null; f.parTel = false;
     if (!f.agent && f.colTel) {
@@ -1460,7 +1507,9 @@ VIEWS.import = async (el) => {
   };
   const afficher = () => {
     const total = feuilles.reduce((s, f) => s + f.aImporter, 0);
-    const sansAgent = feuilles.filter((f) => !f.inconnu && !f.agent);
+    const sansAgent = mode === 'GROUPE' ? [] : feuilles.filter((f) => !f.inconnu && !f.agent);
+    const listeN = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} (${nf(v)})`).join(', ');
+    const nonReconnus = mode === 'GROUPE' ? feuilles.filter((f) => Object.keys(f.grp.non_reconnus).length) : [];
     const cols = feuilles[0] ? feuilles[0].colonnes : [];
     const reconnues = Object.entries(CLES).filter(([, syn]) => cols.some((c) => syn.includes(norm(c)))).map(([k]) => k);
     const horsStatut = feuilles.reduce((s, f) => s + (f.lignes.length - f.aImporter), 0);
@@ -1469,12 +1518,18 @@ VIEWS.import = async (el) => {
         ${horsStatut ? `<br><b>${nf(horsStatut)}</b> ligne(s) ignorée(s) : STATUT_CARTE différent de « PRODUITE ».` : ''}</div>
       ${sansAgent.length ? `<div class="alert warn">${sansAgent.length} feuille(s) sans agent correspondant : ${sansAgent.map((f) => '<b>' + esc(f.nom) + '</b>').join(', ')}.
         Elles seront importées et rattachées automatiquement dès qu'un agent sera créé avec ce nom (ou ce « nom de feuille »), ou avec le téléphone de saisie du fichier. Vous pouvez aussi les cocher « Inconnu ».</div>` : ''}
+      ${nonReconnus.length ? `<div class="alert warn">Saisies non reconnues : ${nonReconnus.map((f) => listeN(f.grp.non_reconnus)).join(', ')}. Les cartes seront importées dans le groupe et rattachées automatiquement dès qu'un agent sera créé avec ce nom (ou ce téléphone). S'il s'agit d'agents du Service Régional, ajoutez-les à la liste dans « Sauvegardes et relances ».</div>` : ''}
+      ${mode === 'GROUPE' && feuilles.some((f) => f.grp.sansColonnes) ? '<div class="alert err">Colonnes « Saisie par Prénom » / « Saisie par Nom » absentes : toutes les cartes seront considérées comme des importations directes du Service Régional.</div>' : ''}
+      ${mode === 'GROUPE' ? `<div class="table-wrap"><table><thead><tr><th>Groupe (feuille)</th><th>Cartes</th><th>Agents qui ont enrôlé</th><th>Service Régional</th><th>Non reconnues</th></tr></thead><tbody>
+        ${feuilles.map((f) => `<tr><td data-label="Groupe"><b>${esc(f.nom)}</b></td><td data-label="Cartes">${nf(f.aImporter)}</td>
+          <td data-label="Agents">${listeN(f.grp.agents) || '<span class="muted">—</span>'}</td><td data-label="Service Régional">${nf(f.grp.regionales)}</td>
+          <td data-label="Non reconnues">${Object.keys(f.grp.non_reconnus).length ? `<span class="badge rouge">${listeN(f.grp.non_reconnus)}</span>` : '<span class="muted">0</span>'}</td></tr>`).join('')}</tbody></table></div>` : `
       <div class="table-wrap"><table><thead><tr><th>Feuille</th><th>Cartes</th><th>Inconnu</th><th>Rattachement</th></tr></thead><tbody>
       ${feuilles.map((f, i) => `<tr><td data-label="Feuille"><b>${esc(f.nom)}</b></td><td data-label="Cartes">${nf(f.aImporter)}</td>
         <td data-label="Inconnu"><label style="display:inline-flex;gap:6px;align-items:center"><input type="checkbox" data-inc="${i}" ${f.inconnu ? 'checked' : ''}> Inconnu</label></td>
-        <td data-label="Rattachement">${f.inconnu ? '<span class="badge jaune">Inconnu – visible par tous</span>' : f.agent ? `<span class="badge vert">${esc(f.agent.nom_complet)}</span>${f.parTel ? ' <span class="small muted">(par le téléphone de saisie)</span>' : ''}` : '<span class="badge rouge">Aucun agent</span>'}</td></tr>`).join('')}</tbody></table></div>
-      <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="go" ${total ? '' : 'disabled'}>Importer ${nf(total)} carte(s) avec le statut « Produite »</button></div>`;
-    $$('[data-inc]').forEach((cb) => { cb.onchange = () => { const f = feuilles[+cb.dataset.inc]; f.inconnu = cb.checked; rattacher(f); afficher(); }; });
+        <td data-label="Rattachement">${f.inconnu ? '<span class="badge jaune">Inconnu – visible par tous</span>' : f.agent ? `<span class="badge vert">${esc(f.agent.nom_complet)}</span>${f.parTel ? ' <span class="small muted">(par le téléphone de saisie)</span>' : ''}` : '<span class="badge rouge">Aucun agent</span>'}</td></tr>`).join('')}</tbody></table></div>`}
+      <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="go" ${total ? '' : 'disabled'}>Importer ${nf(total)} carte(s) ${mode === 'GROUPE' ? `dans ${feuilles.length} enrôlement(s) de groupe` : 'avec le statut « Produite »'}</button></div>`;
+    $$('[data-inc]').forEach((cb) => { cb.onchange = () => { const f = feuilles[+cb.dataset.inc]; f.inconnuChoisi = cb.checked; rattacher(f); afficher(); }; });
     $('#go').onclick = (e) => importer(e.target);
   };
   const lire = async () => {
@@ -1514,28 +1569,35 @@ VIEWS.import = async (el) => {
       for (let i = 0; i < f.lignes.length; i += taille) {
         const part = f.lignes.slice(i, i + taille);
         if (n + part.length > taille && cur.length) { morceaux.push(cur); cur = []; n = 0; }
-        cur.push({ nom: f.nom, inconnu: f.inconnu, lignes: part }); n += part.length;
+        cur.push(mode === 'GROUPE' ? { nom: f.nom, groupe: true, lignes: part } : { nom: f.nom, inconnu: f.inconnu, lignes: part }); n += part.length;
       }
     });
     if (cur.length) morceaux.push(cur);
     btn.disabled = true; $('#file').disabled = true;
     $('#result').innerHTML = `<div class="card"><h3>Import en cours…</h3><div class="progress"><div id="bar" style="width:0"></div></div><div class="muted small" id="pg"></div></div>`;
-    let lotId = ''; let importees = 0; let doublons = 0; let rapprochees = 0; let enrProduits = 0; const rapport = {};
+    let lotId = ''; let importees = 0; let doublons = 0; let rapprochees = 0; let enrProduits = 0; let grpDeja = 0; const rapport = {};
     try {
       for (let i = 0; i < morceaux.length; i++) {
         $('#pg').textContent = `Envoi ${i + 1} / ${morceaux.length}…`;
         const r = await api('cartes.importer', { lot_id: lotId, nom_fichier: fichier, feuilles: morceaux[i] });
         lotId = r.lot_id; importees += r.importees; doublons += r.doublons;
         r.rapport.forEach((x) => {
-          const o = rapport[x.feuille] || (rapport[x.feuille] = { ...x, importees: 0, doublons: 0, hors_statut: 0 });
+          const o = rapport[x.feuille] || (rapport[x.feuille] = { ...x, importees: 0, doublons: 0, hors_statut: 0, agents: {}, regionales: 0, non_reconnus: {}, deja_rattachees: 0 });
           o.importees += x.importees; o.doublons += x.doublons; o.hors_statut += x.hors_statut || 0;
+          if (x.groupe) {
+            ['agents', 'non_reconnus'].forEach((k) => Object.entries(x[k] || {}).forEach(([nm, v]) => { o[k][nm] = (o[k][nm] || 0) + v; }));
+            o.regionales += x.regionales || 0; o.deja_rattachees += x.deja_rattachees || 0;
+            const l = (ob) => Object.entries(ob).map(([k, v]) => `${k} (${v})`).join(', ');
+            o.rattachement = `Enrôlement de groupe${Object.keys(o.agents).length ? ' – agents : ' + l(o.agents) : ''}${o.regionales ? ' – Service Régional : ' + o.regionales : ''}${Object.keys(o.non_reconnus).length ? ' – non reconnues : ' + l(o.non_reconnus) : ''}${o.deja_rattachees ? ` – ${o.deja_rattachees} carte(s) déjà importée(s) ajoutée(s) au groupe` : ''}`;
+          }
         });
-        enrProduits += r.enrolements_produits || 0;
+        enrProduits += r.enrolements_produits || 0; grpDeja += r.groupes_rattachees || 0;
         rapprochees += r.rapprochees || 0;
         $('#bar').style.width = Math.round(((i + 1) / morceaux.length) * 100) + '%';
       }
       const champs = { numero_carte: 'N° carte', code_immatriculation: 'Code immatriculation', code_famille: 'Famille (N° adhésion)', statut_source: 'Statut', saisie_tel: 'Agent (tél. de saisie)', saisie_nom: 'Agent (nom de saisie)', saisie_prenom: 'Agent (prénom de saisie)', nom_complet: 'Nom complet', prenom: 'Prénom', nom: 'Nom', sexe: 'Sexe', date_naissance: 'Naissance', telephone: 'Téléphone', commune: 'Commune', qualite: 'Qualité', matricule_adherent: 'Matricule adhérent' };
       $('#result').innerHTML = `<div class="card"><div class="alert ok"><b>${nf(importees)}</b> carte(s) importée(s) avec le statut « Produite ». ${doublons ? `<b>${nf(doublons)}</b> doublon(s) ignoré(s) (n° de carte ou code d'immatriculation déjà présent).` : ''}</div>
+        ${grpDeja ? `<div class="alert info"><b>${nf(grpDeja)}</b> carte(s) déjà importée(s) (production par agent) ont été ajoutée(s) à leur enrôlement de groupe.</div>` : ''}
         ${enrProduits ? `<div class="alert info"><b>${nf(enrProduits)}</b> personne(s) enrôlée(s) par les agents ont maintenant leur carte (suivi des enrôlements mis à jour).</div>` : ''}
         ${rapprochees ? `<div class="alert info"><b>${nf(rapprochees)}</b> carte(s) correspondent à des réclamations traitées (même code d'immatriculation ou n° de carte) : elles ont été liées et les agents concernés notifiés.</div>` : ''}
         <div class="table-wrap"><table><thead><tr><th>Feuille</th><th>Rattachement</th><th>Importées</th><th>Doublons</th><th>Colonnes reconnues</th></tr></thead><tbody>
@@ -2567,6 +2629,9 @@ VIEWS.maintenance = async (el) => {
         <div class="toolbar"><div class="field"><label>Autoriser pendant</label><select id="sm-h"><option value="4">4 heures</option><option value="24" selected>24 heures</option><option value="72">3 jours</option><option value="168">7 jours</option></select></div>
           <button class="btn" id="sm-on" style="align-self:flex-end">Autoriser la saisie manuelle</button>
           ${e.saisie_manuelle ? '<button class="btn danger" id="sm-off" style="align-self:flex-end">Retirer l\'autorisation</button>' : ''}</div></div>
+      <div class="card"><h2>${ic('users', 20)} Saisies du Service Régional</h2>
+        <p class="muted" style="margin-top:0">Dans les enrôlements de groupe importés, les bénéficiaires saisis par ces personnes (colonnes « Saisie par Prénom / Nom ») ou sans saisie sont des <b>importations directes</b> : ils ne sont rattachés à aucun agent. Un nom par ligne, dans n'importe quel ordre (prénom nom ou nom prénom).</p>
+        <div class="field"><textarea id="p-regio" rows="4">${esc(String(P.saisies_regionales || '').split(/\s*;\s*/).join('\n'))}</textarea></div></div>
       <div class="card"><h2>${ic('clock', 20)} Relance des cartes dormantes</h2>
         <p class="muted" style="margin-top:0">Une carte est « dormante » quand l'agent l'a reçue depuis plus de N jours sans la remettre au bénéficiaire. Chaque agent concerné reçoit une notification, et les gestionnaires un récapitulatif.</p>
         <div class="grid g3">
@@ -2578,7 +2643,7 @@ VIEWS.maintenance = async (el) => {
       <div class="card"><button class="btn primary" id="m-save">Enregistrer les paramètres</button></div>`;
     $('#m-save').onclick = (ev) => run(ev.target, async () => {
       rendre(await api('maintenance.parametres', { sauvegarde_auto: $('#p-sauv').checked, garder: $('#p-garder').value, relance_auto: $('#p-rel').checked,
-        relance_jours: $('#p-jours').value, relance_frequence: $('#p-freq').value }));
+        relance_jours: $('#p-jours').value, relance_frequence: $('#p-freq').value, saisies_regionales: $('#p-regio').value }));
       toast('Paramètres enregistrés.', 'ok');
     });
     $('#sm-on').onclick = (ev) => run(ev.target, async () => { rendre(await api('maintenance.parametres', { saisie_manuelle_heures: $('#sm-h').value })); toast('Saisie manuelle autorisée temporairement.', 'ok'); });
@@ -3221,6 +3286,23 @@ async function chargerImagesEnr(root) {
     } catch (e) { return; }
   }
 }
+
+/* ---------- Agent : mes enrôlements de groupe (importés) ---------- */
+VIEWS['mes-groupes'] = async (el) => {
+  const gs = await api('cartes.mesGroupes');
+  if (!el.isConnected) return;
+  el.innerHTML = `<div class="page-head"><div><h1>Mes enrôlements de groupe</h1><div class="muted">Bénéficiaires que vous avez enrôlés dans des enrôlements de groupe. Leurs cartes sont remises au responsable du groupe par la distribution : vous êtes prévenu à chaque remise.</div></div></div>
+    ${gs.length ? gs.map((g, i) => `<div class="card"><div class="page-head" style="margin-bottom:6px"><div><h2 style="margin:0">${esc(g.nom)}</h2>
+      <div class="muted small">${nf(g.total)} carte(s) produite(s) · <b>${nf(g.remises)}</b> remise(s)${g.derniere_remise ? ` · dernière remise le ${fmtDate(g.derniere_remise)}${g.retire_par ? ' à ' + esc(g.retire_par) : ''}` : ''}</div></div>
+      <span class="badge ${g.remises === g.total ? 'vert' : g.remises ? 'orange' : 'gris'}">${g.remises === g.total ? 'Toutes remises' : g.remises ? 'En partie remises' : 'Pas encore remises'}</span></div>
+      <div class="progress" style="margin-bottom:8px"><div style="width:${Math.round((g.remises / g.total) * 100)}%"></div></div><div id="mg-${i}"></div></div>`).join('')
+    : '<div class="alert info">Aucun bénéficiaire enrôlé par vous dans un enrôlement de groupe importé pour le moment.</div>'}`;
+  gs.forEach((g, i) => dataTable($(`#mg-${i}`), {
+    rows: g.personnes, placeholder: 'Rechercher un bénéficiaire…', searchKeys: ['nom_complet', 'code_immatriculation'], onRowClick: (r) => detailCarte(r.id),
+    columns: [{ key: 'nom_complet', label: 'Bénéficiaire' }, { key: 'code_immatriculation', label: 'Code immat.' }, { key: 'qualite', label: 'Qualité' },
+      { label: 'Statut', render: (r) => badge(LIB.carte, r.statut) }, { label: 'Remise le', render: (r) => fmtDate(r.date_remise_benef) }, { key: 'retire_par', label: 'Retirée par' }],
+  }));
+};
 
 VIEWS['mes-enrolements'] = async (el) => {
   el.innerHTML = `<div class="page-head"><div><h1>Mes enrôlements</h1><div class="muted">Suivi de vos enrôlements jusqu'à la production des cartes.</div></div>
